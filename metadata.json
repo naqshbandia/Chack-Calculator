@@ -1,0 +1,6 @@
+{
+  "name": "AbuHamad GRFX - Pro Chak Calculator & APK",
+  "description": "Professional Urdu timber and chak calculator with automatic calculations, bill generation, PDF receipts, offline PWA, and Android APK builder.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
