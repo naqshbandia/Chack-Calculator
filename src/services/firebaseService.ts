@@ -14,27 +14,23 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import {
-  confirmPasswordReset,
-  createUserWithEmailAndPassword,
-  isSignInWithEmailLink,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  sendSignInLinkToEmail,
-  signInWithEmailAndPassword,
-  signInWithEmailLink,
+  browserLocalPersistence,
+  getRedirectResult,
+  setPersistence,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   User,
 } from 'firebase/auth';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
+import { ADMIN_ALLOWED_EMAIL, auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
 import { CloudRegistrationStatus, RegisteredUser, RuntimePlatform } from '../types';
 import { calculateExpectedOtp, cleanDigits } from '../utils/calculator';
 
-export const ADMIN_EMAIL = 'mirakhel2023@gmail.com';
+export const ADMIN_EMAIL = ADMIN_ALLOWED_EMAIL;
 const REMOTE_BLACKLIST_CACHE_KEY = 'remote_admin_blacklist';
 
 export function isAuthorizedAdminUser(user: User | null): boolean {
-  if (!user || !user.email || !user.emailVerified) return false;
+  if (!user || !user.email || user.emailVerified !== true) return false;
   return user.email.trim().toLowerCase() === ADMIN_EMAIL;
 }
 
@@ -265,12 +261,49 @@ export async function checkRemoteDeviceBlocked(phone: string, deviceId: string):
 
 // ==================== ADMIN AUTH & REALTIME MANAGEMENT ====================
 
-export function isAdminEmailPendingVerification(user: User | null): boolean {
-  if (!user || !user.email) return false;
-  return user.email.trim().toLowerCase() === ADMIN_EMAIL && !user.emailVerified;
+function shouldFallbackToRedirect(code: string): boolean {
+  if (
+    code === 'auth/popup-blocked' ||
+    code === 'auth/operation-not-supported-in-this-environment' ||
+    code === 'auth/internal-error' ||
+    code === 'auth/web-storage-unsupported'
+  ) {
+    return true;
+  }
+  return false;
 }
 
-export async function signInAdminWithGoogle(): Promise<User> {
+export async function consumeAdminRedirectSignIn(): Promise<User | null> {
+  try {
+    const result = await getRedirectResult(auth);
+    if (!result?.user) return null;
+    if (!isAuthorizedAdminUser(result.user)) {
+      await signOut(auth);
+      throw new Error(`صرف مجاز ایڈمن اکاؤنٹ (${ADMIN_EMAIL}) سے سائن ان کریں۔`);
+    }
+    await ensureAdminProfileDoc(result.user);
+    return result.user;
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/unauthorized-domain') {
+      throw new Error(
+        'اس ویب سائٹ کا ڈومین Firebase Authorized domains میں شامل نہیں ہے۔ Firebase Console → Authentication → Settings → Authorized domains میں شامل کریں۔'
+      );
+    }
+    if (err instanceof Error && err.message.includes(ADMIN_EMAIL)) {
+      throw err;
+    }
+    return null;
+  }
+}
+
+export async function signInAdminWithGoogle(): Promise<User | null> {
+  try {
+    await setPersistence(auth, browserLocalPersistence);
+  } catch {
+    // ignore
+  }
+
   try {
     const result = await signInWithPopup(auth, googleProvider);
     const user = result.user;
@@ -282,228 +315,29 @@ export async function signInAdminWithGoogle(): Promise<User> {
     return user;
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code || '';
+    if (shouldFallbackToRedirect(code)) {
+      await signInWithRedirect(auth, googleProvider);
+      return null;
+    }
     if (code === 'auth/unauthorized-domain') {
       throw new Error(
         'اس ویب سائٹ کا ڈومین Firebase میں شامل نہیں ہے۔ Firebase Console → Authentication → Settings → Authorized domains میں اپنا ڈومین شامل کریں۔'
       );
     }
     if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      // On Android Chrome / installed PWA, user or OS may close popup mid-flight; offer redirect fallback automatically
+      const isAndroidOrStandalone =
+        typeof window !== 'undefined' &&
+        (/android/i.test(navigator.userAgent || '') ||
+          window.matchMedia?.('(display-mode: standalone)').matches);
+      if (isAndroidOrStandalone && code === 'auth/popup-closed-by-user') {
+        await signInWithRedirect(auth, googleProvider);
+        return null;
+      }
       throw new Error('گوگل سائن ان ونڈو بند کر دی گئی۔ دوبارہ کوشش کریں۔');
     }
     throw new Error(err instanceof Error ? err.message : 'گوگل سائن ان میں خرابی۔');
   }
-}
-
-export async function signInAdminWithEmail(password: string): Promise<User> {
-  const trimmedPass = password.trim();
-  if (trimmedPass.length < 6) {
-    throw new Error('اپنا کوڈ / پاس ورڈ کم از کم 6 حروف یا ہندسوں کا لکھیں۔');
-  }
-
-  try {
-    const cred = await signInWithEmailAndPassword(auth, ADMIN_EMAIL, trimmedPass);
-    const user = cred.user;
-    if (isAuthorizedAdminUser(user)) {
-      await ensureAdminProfileDoc(user);
-    }
-    return user;
-  } catch (err: unknown) {
-    const code = (err as { code?: string })?.code || '';
-    if (code === 'auth/operation-not-allowed') {
-      throw new Error(
-        'ای میل لاگ ان ابھی Firebase Console میں آن نہیں ہے۔ Firebase Console → Authentication → Sign-in method میں جا کر Email/Password کو Enable کر دیں۔'
-      );
-    }
-    if (code === 'auth/user-not-found') {
-      try {
-        const created = await createUserWithEmailAndPassword(auth, ADMIN_EMAIL, trimmedPass);
-        if (!created.user.emailVerified) {
-          await sendEmailVerification(created.user).catch(() => {});
-        }
-        return created.user;
-      } catch (createErr: unknown) {
-        const cCode = (createErr as { code?: string })?.code || '';
-        if (cCode === 'auth/email-already-in-use') {
-          throw new Error(
-            'یہ جی میل پہلے سے موجود ہے۔ نیچے "جی میل پر پاس ورڈ/لنک بھیجیں" بٹن دبائیں، Gmail سے لنک کاپی کر کے یہاں پیسٹ کریں یا پاس ورڈ سیٹ کریں۔'
-          );
-        }
-        throw new Error(createErr instanceof Error ? createErr.message : 'اکاؤنٹ بنانے میں مسئلہ۔');
-      }
-    }
-    if (code === 'auth/invalid-credential' || code === 'auth/wrong-password') {
-      throw new Error(
-        'کوڈ / پاس ورڈ غلط ہے یا ابھی سیٹ نہیں ہوا۔ نیچے "جی میل پر لنک بھیجیں" دبائیں، اور Gmail سے ملنے والا لنک کاپی کر کے پیسٹ کر دیں۔'
-      );
-    }
-    if (code === 'auth/too-many-requests') {
-      throw new Error('زیادہ کوششوں کی وجہ سے عارضی وقفہ ہے۔ چند منٹ بعد دوبارہ کوشش کریں۔');
-    }
-    throw new Error(err instanceof Error ? err.message : 'ای میل لاگ ان میں خرابی۔');
-  }
-}
-
-export async function sendAdminPasswordSetupEmail(): Promise<void> {
-  try {
-    await sendPasswordResetEmail(auth, ADMIN_EMAIL);
-  } catch (err: unknown) {
-    const code = (err as { code?: string })?.code || '';
-    if (code === 'auth/operation-not-allowed') {
-      throw new Error(
-        'Firebase Console → Authentication → Sign-in method میں Email/Password کو Enable کریں۔'
-      );
-    }
-    throw new Error(err instanceof Error ? err.message : 'ای میل بھیجنے میں مسئلہ۔');
-  }
-}
-
-export async function sendAdminGmailMagicLink(): Promise<void> {
-  try {
-    const fallbackUrl = 'https://naqshbandia.github.io/Chack-Calculator/admin.html';
-    const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
-    const redirectUrl =
-      currentOrigin.startsWith('https://') && !currentOrigin.includes('localhost')
-        ? `${currentOrigin}/admin.html`
-        : fallbackUrl;
-
-    await sendSignInLinkToEmail(auth, ADMIN_EMAIL, {
-      url: redirectUrl,
-      handleCodeInApp: true,
-    });
-  } catch (err: unknown) {
-    const code = (err as { code?: string })?.code || '';
-    if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
-      throw new Error(
-        'Email Link آن نہیں ہے — یا تو Firebase Console → Email/Password میں "Email link" آن کریں، یا پھر نیچے "پاس ورڈ سیٹ لنک بھیجیں" استعمال کریں۔'
-      );
-    }
-    throw new Error(err instanceof Error ? err.message : 'جی میل لنک بھیجنے میں مسئلہ۔');
-  }
-}
-
-export async function completeAdminLoginFromGmailPaste(
-  pastedInput: string,
-  newPasswordForReset?: string
-): Promise<User> {
-  const raw = pastedInput.trim();
-  if (!raw) {
-    throw new Error('براہ کرم Gmail سے کاپی کیا ہوا لنک یہاں پیسٹ کریں۔');
-  }
-
-  // Extract first URL from pasted multiline email text and unwrap Google/Gmail redirect wrappers
-  let candidateUrl = raw;
-  const urlMatch = raw.match(/https?:\/\/[^\s"'<>]+/i);
-  if (urlMatch) {
-    candidateUrl = urlMatch[0];
-  }
-  try {
-    const parsedOuter = new URL(candidateUrl);
-    const nestedQ = parsedOuter.searchParams.get('q') || parsedOuter.searchParams.get('url');
-    if (nestedQ && nestedQ.startsWith('http')) {
-      candidateUrl = nestedQ;
-    }
-  } catch {
-    // ignore
-  }
-
-  try {
-    // Case 1: Firebase Passwordless Sign-In Email Link
-    if (isSignInWithEmailLink(auth, candidateUrl)) {
-      const cred = await signInWithEmailLink(auth, ADMIN_EMAIL, candidateUrl);
-      if (isAuthorizedAdminUser(cred.user)) {
-        await ensureAdminProfileDoc(cred.user);
-      }
-      return cred.user;
-    }
-
-    // Case 2: Extract mode and oobCode from Password Reset or Sign-In link
-    let oobCode = '';
-    let mode = '';
-    try {
-      const parsed = new URL(candidateUrl);
-      oobCode = parsed.searchParams.get('oobCode') || '';
-      mode = parsed.searchParams.get('mode') || '';
-    } catch {
-      // ignore
-    }
-
-    if (!oobCode) {
-      const decoded = (() => {
-        try {
-          return decodeURIComponent(candidateUrl);
-        } catch {
-          return candidateUrl;
-        }
-      })();
-      const codeMatch = decoded.match(/oobCode=([a-zA-Z0-9_-]+)/);
-      const modeMatch = decoded.match(/mode=([a-zA-Z]+)/);
-      if (codeMatch) oobCode = codeMatch[1];
-      else if (raw.length >= 24 && !raw.includes(' ') && !raw.includes('http')) oobCode = raw;
-      if (modeMatch) mode = modeMatch[1];
-    }
-
-    if (!oobCode) {
-      throw new Error(
-        'لنک درست نہیں ملا۔ سب سے آسان طریقہ: Gmail میں آئے ہوئے نیلے لنک پر انگلی سے کلک کریں، کھلنے والے صفحے پر نیا پاس ورڈ سیٹ کریں، اور پھر وہی پاس ورڈ ایپ میں لکھ کر لاگ ان کر لیں۔'
-      );
-    }
-
-    if (mode === 'signIn') {
-      const fullSignInUrl = `https://localhost/__/auth/action?mode=signIn&oobCode=${encodeURIComponent(oobCode)}`;
-      const cred = await signInWithEmailLink(auth, ADMIN_EMAIL, fullSignInUrl);
-      if (isAuthorizedAdminUser(cred.user)) {
-        await ensureAdminProfileDoc(cred.user);
-      }
-      return cred.user;
-    }
-
-    const chosenPass = (newPasswordForReset || '').trim();
-    if (chosenPass.length < 6) {
-      throw new Error(
-        'اوپر سفید باکس میں اپنی مرضی کا 6+ ہندسوں کا نیا پاس ورڈ (مثلاً 786786) لکھیں، پھر یہ بٹن دبائیں۔'
-      );
-    }
-
-    await confirmPasswordReset(auth, oobCode, chosenPass);
-    const cred = await signInWithEmailAndPassword(auth, ADMIN_EMAIL, chosenPass);
-    if (isAuthorizedAdminUser(cred.user)) {
-      await ensureAdminProfileDoc(cred.user);
-    }
-    return cred.user;
-  } catch (err: unknown) {
-    const code = (err as { code?: string })?.code || '';
-    if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
-      throw new Error(
-        'Firebase Console میں "Email/Password" بند ہے۔ Firebase Console → Authentication → Sign-in method میں جا کر Email/Password کو Enable (آن) کر کے Save کریں، پھر دوبارہ یہ بٹن دبائیں۔'
-      );
-    }
-    if (code === 'auth/expired-action-code' || code === 'auth/invalid-action-code') {
-      throw new Error(
-        'یہ لنک پرانا یا پہلے استعمال ہو چکا ہے۔ دوبارہ "جی میل پر لنک بھیجیں" دبا کر تازہ لنک منگوائیں (یا لنک پر کلک کر کے پاس ورڈ سیٹ کریں)۔'
-      );
-    }
-    if (code === 'auth/weak-password') {
-      throw new Error('پاس ورڈ کم از کم 6 حروف یا ہندسوں کا رکھیں۔');
-    }
-    throw new Error(err instanceof Error ? err.message : 'تصدیق میں مسئلہ۔');
-  }
-}
-
-export async function resendAdminVerificationEmail(): Promise<void> {
-  const user = auth.currentUser;
-  if (!user) throw new Error('پہلے سائن ان کریں۔');
-  await sendEmailVerification(user);
-}
-
-export async function reloadCurrentAdminUser(): Promise<User | null> {
-  const user = auth.currentUser;
-  if (!user) return null;
-  await user.reload();
-  const refreshed = auth.currentUser;
-  if (isAuthorizedAdminUser(refreshed)) {
-    await ensureAdminProfileDoc(refreshed!);
-  }
-  return refreshed;
 }
 
 export async function signOutAdmin(): Promise<void> {
@@ -529,37 +363,75 @@ export async function ensureAdminProfileDoc(user: User): Promise<void> {
   }
 }
 
+export interface RegistrationSnapshotEvents {
+  added: RegisteredUser[];
+  suspiciousEscalated: RegisteredUser[];
+  isInitial: boolean;
+}
+
+function mapRegistrationDoc(id: string, data: Record<string, unknown>): RegisteredUser {
+  const tsInfo = formatTs(data.updatedAt || data.createdAt);
+  const phone = String(data.phone || '');
+  const deviceId = String(data.deviceId || '');
+  const status = (data.status as CloudRegistrationStatus) || 'pending';
+  return {
+    id,
+    name: String(data.name || 'کسٹمر'),
+    phone,
+    deviceId,
+    couponCode: String(data.couponCode || calculateExpectedOtp(phone, deviceId)),
+    registeredAt: tsInfo.label,
+    updatedAtMs: tsInfo.ms,
+    status,
+    platform: (data.platform as RuntimePlatform) || 'WEB',
+    attempts: Number(data.attempts) || 0,
+    adminNote: data.adminNote ? String(data.adminNote) : undefined,
+    isBlocked: status === 'blocked',
+  };
+}
+
 export function subscribeAllRegistrations(
-  onData: (users: RegisteredUser[]) => void,
+  onData: (users: RegisteredUser[], events: RegistrationSnapshotEvents) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
   const path = 'registrations';
   const q = query(collection(db, path), orderBy('updatedAt', 'desc'), limit(250));
+  let isInitialSnapshot = true;
+
   return onSnapshot(
     q,
     (snapshot) => {
-      const list: RegisteredUser[] = snapshot.docs.map((d) => {
-        const data = d.data();
-        const tsInfo = formatTs(data.updatedAt || data.createdAt);
-        const phone = String(data.phone || '');
-        const deviceId = String(data.deviceId || '');
-        const status = (data.status as CloudRegistrationStatus) || 'pending';
-        return {
-          id: d.id,
-          name: String(data.name || 'کسٹمر'),
-          phone,
-          deviceId,
-          couponCode: String(data.couponCode || calculateExpectedOtp(phone, deviceId)),
-          registeredAt: tsInfo.label,
-          updatedAtMs: tsInfo.ms,
-          status,
-          platform: (data.platform as RuntimePlatform) || 'WEB',
-          attempts: Number(data.attempts) || 0,
-          adminNote: data.adminNote ? String(data.adminNote) : undefined,
-          isBlocked: status === 'blocked',
-        };
-      });
-      onData(list);
+      const list: RegisteredUser[] = snapshot.docs.map((d) =>
+        mapRegistrationDoc(d.id, d.data() as Record<string, unknown>)
+      );
+
+      const added: RegisteredUser[] = [];
+      const suspiciousEscalated: RegisteredUser[] = [];
+
+      if (!isInitialSnapshot) {
+        snapshot.docChanges().forEach((change) => {
+          const mapped = mapRegistrationDoc(
+            change.doc.id,
+            change.doc.data() as Record<string, unknown>
+          );
+          if (change.type === 'added') {
+            added.push(mapped);
+          } else if (
+            change.type === 'modified' &&
+            (mapped.status === 'suspicious' || (mapped.attempts || 0) >= 3)
+          ) {
+            suspiciousEscalated.push(mapped);
+          }
+        });
+      }
+
+      const events: RegistrationSnapshotEvents = {
+        added,
+        suspiciousEscalated,
+        isInitial: isInitialSnapshot,
+      };
+      isInitialSnapshot = false;
+      onData(list, events);
     },
     (err) => {
       try {
@@ -701,3 +573,60 @@ export async function adminDeleteRegistration(regId: string): Promise<void> {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
+
+export interface ExtraCollectionAlert {
+  id: string;
+  collectionName: 'orders' | 'donations' | 'feedback';
+  title: string;
+  detail: string;
+  phone?: string;
+  createdAtLabel: string;
+}
+
+export function subscribeAdminExtraAlerts(
+  onAlert: (alert: ExtraCollectionAlert) => void
+): Unsubscribe {
+  const watched: Array<'orders' | 'donations' | 'feedback'> = ['orders', 'donations', 'feedback'];
+  const unsubs = watched.map((colName) => {
+    let isInitial = true;
+    const q = query(collection(db, colName), orderBy('createdAt', 'desc'), limit(25));
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        if (!isInitial) {
+          snapshot.docChanges().forEach((change) => {
+            if (change.type !== 'added') return;
+            const data = change.doc.data() as Record<string, unknown>;
+            const ts = formatTs(data.createdAt);
+            const name = String(data.customerName || data.name || 'کسٹمر');
+            const phone = data.phone ? String(data.phone) : undefined;
+            const amount = data.amount !== undefined ? ` • رقم: ${String(data.amount)}` : '';
+            const msg = data.message ? String(data.message).slice(0, 80) : '';
+            const titleMap: Record<typeof colName, string> = {
+              orders: `نیا آرڈر: ${name}`,
+              donations: `نیا عطیہ / ادائیگی: ${name}`,
+              feedback: `نیا فیڈبیک: ${name}`,
+            };
+            onAlert({
+              id: `${colName}_${change.doc.id}`,
+              collectionName: colName,
+              title: titleMap[colName],
+              detail: `${phone ? phone : ''}${amount}${msg ? ` • ${msg}` : ''}`.trim() || 'نیا ریکارڈ موصول ہوا',
+              phone,
+              createdAtLabel: ts.label,
+            });
+          });
+        }
+        isInitial = false;
+      },
+      () => {
+        // Ignore non-critical listener errors on optional empty collections
+      }
+    );
+  });
+
+  return () => {
+    unsubs.forEach((u) => u());
+  };
+}
+

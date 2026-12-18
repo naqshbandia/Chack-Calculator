@@ -48,7 +48,20 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallbackDenylist: [/\/blacklist\.json/, /\/admin-blacklist\.html/, /\/admin\.html/],
+          globIgnores: [
+            '**/admin.html',
+            '**/admin-sw.js',
+            '**/admin-manifest.webmanifest',
+            '**/firebase-applet-config.json',
+          ],
+          navigateFallbackDenylist: [
+            /\/blacklist\.json/,
+            /\/admin-blacklist\.html/,
+            /\/admin\.html/,
+            /\/admin-manifest\.webmanifest/,
+            /\/admin-sw\.js/,
+            /\/firebase-applet-config\.json/,
+          ],
           runtimeCaching: [
             {
               urlPattern: /\/blacklist\.json/i,

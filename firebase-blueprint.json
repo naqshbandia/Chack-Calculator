@@ -2,7 +2,7 @@
   "entities": {
     "AdminProfile": {
       "title": "AdminProfile",
-      "description": "Authorized administrator account authorized to view customer registrations and manage the remote blacklist.",
+      "description": "Authorized administrator account verified for mirakhel2023@gmail.com.",
       "type": "object",
       "properties": {
         "uid": {
@@ -97,6 +97,137 @@
       },
       "required": ["id", "name", "phone", "deviceId", "status", "platform", "attempts", "createdAt", "updatedAt"]
     },
+    "OrderOrDonation": {
+      "title": "OrderOrDonation",
+      "description": "Customer order, bill submission, or donation record submitted from the public app for admin verification.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique record ID",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customerName": {
+          "type": "string",
+          "description": "Name of customer or donor",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "phone": {
+          "type": "string",
+          "description": "Contact phone number",
+          "minLength": 5,
+          "maxLength": 25
+        },
+        "amount": {
+          "type": "number",
+          "description": "Total order or donation amount"
+        },
+        "details": {
+          "type": "string",
+          "description": "Order or donation summary note",
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "verified", "cancelled"],
+          "description": "Verification status managed by admin"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp on creation"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp on update"
+        }
+      },
+      "required": ["id", "customerName", "phone", "amount", "status", "createdAt", "updatedAt"]
+    },
+    "DeviceRecord": {
+      "title": "DeviceRecord",
+      "description": "Registered customer device metadata monitored by admin.",
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string",
+          "description": "Unique device identifier matching doc ID",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["APK", "PWA", "WEB"],
+          "description": "Runtime platform"
+        },
+        "phone": {
+          "type": "string",
+          "description": "Associated customer phone",
+          "maxLength": 25
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "verified", "blocked"],
+          "description": "Device state"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": ["deviceId", "platform", "status", "createdAt", "updatedAt"]
+    },
+    "CustomerFeedback": {
+      "title": "CustomerFeedback",
+      "description": "Customer feedback or inquiry submitted for admin review.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique feedback document ID",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Sender name",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "phone": {
+          "type": "string",
+          "description": "Sender contact number",
+          "maxLength": 25
+        },
+        "message": {
+          "type": "string",
+          "description": "Feedback message body",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["new", "reviewed", "archived"],
+          "description": "Review state managed by admin"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server submission timestamp"
+        }
+      },
+      "required": ["id", "name", "message", "status", "createdAt"]
+    },
     "BlacklistEntry": {
       "title": "BlacklistEntry",
       "description": "Zero-PII remote block flag keyed by normalized phone digits or device ID.",
@@ -130,6 +261,22 @@
     "/registrations/{registrationId}": {
       "schema": { "$ref": "#/entities/CustomerRegistration" },
       "description": "Customer registration & verification records monitored by admin"
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/OrderOrDonation" },
+      "description": "Customer orders submitted for admin review"
+    },
+    "/donations/{donationId}": {
+      "schema": { "$ref": "#/entities/OrderOrDonation" },
+      "description": "Donation submissions verified by admin"
+    },
+    "/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceRecord" },
+      "description": "Device telemetry records managed by admin"
+    },
+    "/feedback/{feedbackId}": {
+      "schema": { "$ref": "#/entities/CustomerFeedback" },
+      "description": "Customer feedback records reviewed by admin"
     },
     "/blacklist/{entryId}": {
       "schema": { "$ref": "#/entities/BlacklistEntry" },

@@ -8,19 +8,18 @@ import {
   Copy,
   Check,
   MessageCircle,
-  Lock,
   Unlock,
   Users,
   AlertTriangle,
   ExternalLink,
   CheckCircle2,
   Clock,
-  Cloud,
+  LogOut,
+  RefreshCw,
 } from 'lucide-react';
 import {
   calculateExpectedOtp,
   getBlacklist,
-  verifyAdminPassword,
   blockItem,
   unblockItem,
   clearEntireBlacklist,
@@ -35,8 +34,10 @@ import {
   adminSetBlacklistKey,
   adminToggleUserAccess,
   CloudBlacklistRecord,
+  consumeAdminRedirectSignIn,
   isAuthorizedAdminUser,
   signInAdminWithGoogle,
+  signOutAdmin,
   subscribeAllRegistrations,
   subscribeCloudBlacklist,
 } from '../services/firebaseService';
@@ -50,24 +51,22 @@ interface Props {
   theme: AppTheme;
 }
 
+type ModalView = 'all' | 'pending' | 'verified' | 'blacklist' | 'generator';
+
 export const AdminPanelModal: React.FC<Props> = ({
   isOpen,
   onClose,
   registeredUsers,
   onBlacklistUpdated,
 }) => {
-  const [isAdminAuth, setIsAdminAuth] = useState(false);
-  const [adminPass, setAdminPass] = useState('');
-  const [authError, setAuthError] = useState('');
-
-  // Firebase Cloud Admin Auth
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [cloudUsers, setCloudUsers] = useState<RegisteredUser[]>([]);
   const [cloudBlacklist, setCloudBlacklist] = useState<CloudBlacklistRecord[]>([]);
   const [cloudLoading, setCloudLoading] = useState(false);
+  const [authError, setAuthError] = useState('');
 
-  // Admin Tabs: 'generator' | 'blacklist' | 'users'
-  const [activeTab, setActiveTab] = useState<'generator' | 'blacklist' | 'users'>('users');
+  const [activeView, setActiveView] = useState<ModalView>('all');
 
   // Generator inputs
   const [targetPhone, setTargetPhone] = useState('');
@@ -89,7 +88,17 @@ export const AdminPanelModal: React.FC<Props> = ({
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => {
       setFirebaseUser(u);
+      setAuthReady(true);
     });
+
+    void consumeAdminRedirectSignIn()
+      .then((u) => {
+        if (u) setFirebaseUser(u);
+      })
+      .catch((err) => {
+        setAuthError(err instanceof Error ? err.message : 'گوگل سائن ان میں خرابی۔');
+      });
+
     return unsub;
   }, []);
 
@@ -97,11 +106,12 @@ export const AdminPanelModal: React.FC<Props> = ({
     if (isOpen) {
       refreshBlacklistState();
       setStatusMessage('');
+      setAuthError('');
     }
   }, [isOpen]);
 
   useEffect(() => {
-    if (!isOpen || !isAdminAuth || !isCloudAdmin) {
+    if (!isOpen || !isCloudAdmin) {
       return;
     }
 
@@ -117,32 +127,28 @@ export const AdminPanelModal: React.FC<Props> = ({
       unsubUsers();
       unsubBlack();
     };
-  }, [isOpen, isAdminAuth, isCloudAdmin]);
+  }, [isOpen, isCloudAdmin]);
 
   if (!isOpen) return null;
 
-  const handleAdminLogin = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (verifyAdminPassword(adminPass)) {
-      setIsAdminAuth(true);
-      setAuthError('');
-    } else {
-      setAuthError('غلط ایڈمن پن کوڈ! صرف مجاز ایڈمن ہی رسائی حاصل کر سکتا ہے۔');
-    }
-  };
-
   const handleCloudGoogleSignIn = async () => {
     setCloudLoading(true);
+    setAuthError('');
     try {
       await signInAdminWithGoogle();
       setStatusMessage('✅ گوگل کلاؤڈ لائیو ڈیٹا منسلک ہو گیا!');
       setTimeout(() => setStatusMessage(''), 3000);
     } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : 'گوگل سائن ان میں مسئلہ');
-      setTimeout(() => setStatusMessage(''), 4000);
+      setAuthError(err instanceof Error ? err.message : 'گوگل سائن ان میں مسئلہ');
     } finally {
       setCloudLoading(false);
     }
+  };
+
+  const handleSignOut = async () => {
+    await signOutAdmin();
+    setCloudUsers([]);
+    setCloudBlacklist([]);
   };
 
   const handleOpenDedicatedAdminApp = () => {
@@ -257,7 +263,6 @@ export const AdminPanelModal: React.FC<Props> = ({
     setTimeout(() => setStatusMessage(''), 3000);
   };
 
-  // Merge cloud users (when signed in) + any local-only registrations
   const combinedUsers: RegisteredUser[] = isCloudAdmin
     ? [
         ...cloudUsers,
@@ -265,11 +270,20 @@ export const AdminPanelModal: React.FC<Props> = ({
           (localU) => !cloudUsers.some((cu) => cu.deviceId === localU.deviceId && cu.phone === localU.phone)
         ),
       ]
-    : registeredUsers;
+    : [];
 
   const combinedBlacklist = Array.from(
     new Set([...cloudBlacklist.map((b) => b.key), ...blacklist])
   );
+
+  const pendingCount = combinedUsers.filter((u) => u.status === 'pending').length;
+  const verifiedCount = combinedUsers.filter((u) => u.status === 'verified').length;
+
+  const visibleUsers = combinedUsers.filter((u) => {
+    if (activeView === 'pending') return u.status === 'pending';
+    if (activeView === 'verified') return u.status === 'verified';
+    return true;
+  });
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-black/85 backdrop-blur-md overflow-y-auto" dir="rtl">
@@ -278,6 +292,7 @@ export const AdminPanelModal: React.FC<Props> = ({
         <button
           onClick={onClose}
           className="absolute top-4 left-4 p-2 rounded-full bg-black/50 text-gray-300 hover:text-white cursor-pointer"
+          aria-label="بند کریں"
         >
           <X className="w-5 h-5" />
         </button>
@@ -288,10 +303,10 @@ export const AdminPanelModal: React.FC<Props> = ({
             <ShieldAlert className="w-8 h-8 stroke-[2.2]" />
           </div>
           <h2 className="text-xl sm:text-2xl font-black text-[#ffd700] tracking-wide">
-            خفیہ ایڈمن پورٹل (Admin Panel)
+            ایڈمن کلاؤڈ پورٹل (Admin Panel)
           </h2>
           <p className="text-xs text-gray-300 mt-1">
-            کوپن جنریٹر، لائیو کسٹمر لسٹ اور ریموٹ بلیک لسٹ کنٹرول
+            گوگل اکاؤنٹ ({ADMIN_EMAIL}) سے محفوظ لائیو کنٹرول
           </p>
         </div>
 
@@ -302,64 +317,86 @@ export const AdminPanelModal: React.FC<Props> = ({
           </div>
         )}
 
-        {/* If Not Authenticated: Login Card */}
-        {!isAdminAuth ? (
-          <form onSubmit={handleAdminLogin} className="py-6 space-y-4 max-w-sm mx-auto">
-            <div className="text-center space-y-1">
-              <Lock className="w-10 h-10 text-[#ffd700] mx-auto mb-2 opacity-90" />
-              <label className="block text-sm font-bold text-gray-200">
-                ایڈمن خفیہ پن کوڈ درج کریں:
-              </label>
-              <p className="text-xs text-gray-400">(صرف ایڈمن کی ذاتی رسائی کیلیے)</p>
+        {/* Strict Google Auth Gate */}
+        {!authReady ? (
+          <div className="py-10 text-center space-y-2">
+            <RefreshCw className="w-7 h-7 text-[#00ffcc] mx-auto animate-spin" />
+            <p className="text-xs text-gray-300 font-bold">تصدیق چیک ہو رہی ہے...</p>
+          </div>
+        ) : !isCloudAdmin ? (
+          <div className="py-6 space-y-4 max-w-sm mx-auto text-center">
+            <div className="space-y-1">
+              <ShieldAlert className="w-10 h-10 text-[#00ffcc] mx-auto mb-1" />
+              <p className="text-sm font-black text-white">1-ٹاپ گوگل ایڈمن سائن ان</p>
+              <p className="text-xs text-gray-300 leading-relaxed">
+                فائر بیس رولز کے مطابق صرف تصدیق شدہ ایڈمن ای میل{' '}
+                <span className="font-mono text-[#ffd700] font-bold" dir="ltr">{ADMIN_EMAIL}</span>{' '}
+                سے ہی رسائی ممکن ہے۔
+              </p>
             </div>
 
-            <input
-              type="password"
-              value={adminPass}
-              onChange={(e) => setAdminPass(e.target.value)}
-              placeholder="••••••••"
-              className="w-full py-3.5 px-4 rounded-xl bg-white text-black font-black text-center text-xl tracking-[0.3em] border-2 border-[#ffd700] outline-none focus:ring-2 focus:ring-[#00ffcc]"
-              autoFocus
-            />
+            {firebaseUser && (
+              <div className="p-2.5 rounded-xl bg-rose-950/80 border border-rose-500 text-rose-200 text-xs font-bold space-y-2">
+                <div>
+                  موجودہ لاگ ان ({firebaseUser.email || 'نامعلوم'}) مجاز ایڈمن نہیں ہے۔
+                </div>
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="px-3 py-1 bg-rose-700 hover:bg-rose-600 text-white rounded-lg text-[11px] font-black cursor-pointer"
+                >
+                  موجودہ اکاؤنٹ لاگ آؤٹ کریں
+                </button>
+              </div>
+            )}
 
             {authError && (
-              <div className="p-2.5 rounded-lg bg-red-950/80 border border-red-500 text-red-200 text-xs text-center font-bold">
+              <div className="p-2.5 rounded-xl bg-rose-950/80 border border-rose-500 text-rose-200 text-xs font-bold">
                 {authError}
               </div>
             )}
 
             <button
-              type="submit"
-              className="w-full py-3 px-4 bg-gradient-to-r from-[#ffd700] to-[#b8860b] hover:from-[#ffe040] hover:to-[#c59210] text-black font-black rounded-xl shadow-lg transition active:scale-95 cursor-pointer flex items-center justify-center gap-2"
+              type="button"
+              disabled={cloudLoading}
+              onClick={handleCloudGoogleSignIn}
+              className="w-full py-3.5 px-4 bg-white hover:bg-gray-100 text-black font-black rounded-xl shadow-lg transition active:scale-95 cursor-pointer flex items-center justify-center gap-2 text-sm"
             >
-              <KeyRound className="w-4 h-4" />
-              ایڈمن پورٹل کھولیں
+              {cloudLoading ? (
+                <RefreshCw className="w-4 h-4 animate-spin" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+              )}
+              <span>{cloudLoading ? 'سائن ان ہو رہا ہے...' : `گوگل سے سائن ان کریں (${ADMIN_EMAIL})`}</span>
             </button>
-          </form>
+
+            <button
+              type="button"
+              onClick={handleOpenDedicatedAdminApp}
+              className="w-full py-2.5 px-3 bg-emerald-900/70 hover:bg-emerald-800 border border-[#00ffcc]/40 text-[#00ffcc] font-black text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>الگ ایڈمن PWA ایپ (/admin.html) کھولیں</span>
+            </button>
+          </div>
         ) : (
-          /* Authenticated Admin Dashboard */
+          /* Authenticated Admin Workspace */
           <div className="py-3 space-y-4">
-            {/* Cloud Sync + Standalone Admin App Banner */}
+            {/* Top Connected Bar + Dedicated Admin App Link */}
             <div className="p-3 rounded-2xl bg-black/50 border border-[#00ffcc]/40 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-bold">
-                  <Cloud className={`w-4 h-4 ${isCloudAdmin ? 'text-[#00ffcc]' : 'text-amber-400'}`} />
-                  <span>
-                    {isCloudAdmin
-                      ? `لائیو کلاؤڈ منسلک (${firebaseUser?.email})`
-                      : 'لائیو کسٹمرز دیکھنے کیلئے گوگل سائن ان کریں:'}
-                  </span>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-1.5 font-bold text-[#00ffcc]">
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span dir="ltr">{firebaseUser?.email}</span>
                 </div>
-                {!isCloudAdmin && (
-                  <button
-                    type="button"
-                    disabled={cloudLoading}
-                    onClick={handleCloudGoogleSignIn}
-                    className="px-3 py-1 bg-white text-black font-black text-[11px] rounded-lg cursor-pointer"
-                  >
-                    {cloudLoading ? 'جاری...' : `سائن ان (${ADMIN_EMAIL})`}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="px-2.5 py-1 bg-rose-950 hover:bg-rose-900 border border-rose-500/40 text-rose-200 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <LogOut className="w-3 h-3" />
+                  <span>لاگ آؤٹ</span>
+                </button>
               </div>
 
               <button
@@ -368,64 +405,96 @@ export const AdminPanelModal: React.FC<Props> = ({
                 className="w-full py-2 px-3 bg-emerald-900/80 hover:bg-emerald-800 border border-[#00ffcc]/40 text-[#00ffcc] font-black text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                <span>الگ ایڈمن کنٹرول ایپ (Admin App / PWA) کھولیں</span>
+                <span>الگ ایڈمن کنٹرول PWA ایپ (الگ آئیکن و لائیو الرٹس) کھولیں</span>
               </button>
             </div>
 
-            {/* Tabs */}
-            <div className="grid grid-cols-3 gap-1.5 bg-black/50 p-1.5 rounded-xl border border-[#ffd700]/30 text-xs font-bold">
+            {/* Clickable KPI Filter Cards + Coupon Generator Trigger */}
+            <div className="grid grid-cols-5 gap-1.5 text-center text-[11px] font-black">
               <button
-                onClick={() => setActiveTab('users')}
-                className={`py-2 px-1 rounded-lg transition flex items-center justify-center gap-1 cursor-pointer ${
-                  activeTab === 'users'
-                    ? 'bg-emerald-600 text-white shadow'
-                    : 'text-gray-300 hover:text-white'
+                type="button"
+                onClick={() => setActiveView('all')}
+                className={`p-2 rounded-xl border transition cursor-pointer ${
+                  activeView === 'all'
+                    ? 'bg-emerald-700/80 border-[#00ffcc] text-white shadow'
+                    : 'bg-black/45 border-white/15 text-gray-300 hover:border-white/30'
                 }`}
               >
-                <Users className="w-3.5 h-3.5" />
-                <span>کسٹمرز ({combinedUsers.length})</span>
+                <div className="text-base font-mono">{combinedUsers.length}</div>
+                <div className="truncate">کل کسٹمر</div>
               </button>
 
               <button
-                onClick={() => setActiveTab('blacklist')}
-                className={`py-2 px-1 rounded-lg transition flex items-center justify-center gap-1 cursor-pointer ${
-                  activeTab === 'blacklist'
-                    ? 'bg-rose-600 text-white shadow'
-                    : 'text-gray-300 hover:text-white'
+                type="button"
+                onClick={() => setActiveView('pending')}
+                className={`p-2 rounded-xl border transition cursor-pointer ${
+                  activeView === 'pending'
+                    ? 'bg-amber-700/80 border-[#ffd700] text-white shadow'
+                    : 'bg-black/45 border-white/15 text-amber-300 hover:border-amber-400/50'
                 }`}
               >
-                <Ban className="w-3.5 h-3.5" />
-                <span>بلیک لسٹ ({combinedBlacklist.length})</span>
+                <div className="text-base font-mono">{pendingCount}</div>
+                <div className="truncate">نئے OTP</div>
               </button>
 
               <button
-                onClick={() => setActiveTab('generator')}
-                className={`py-2 px-1 rounded-lg transition flex items-center justify-center gap-1 cursor-pointer ${
-                  activeTab === 'generator'
-                    ? 'bg-[#ffd700] text-black shadow'
-                    : 'text-gray-300 hover:text-white'
+                type="button"
+                onClick={() => setActiveView('verified')}
+                className={`p-2 rounded-xl border transition cursor-pointer ${
+                  activeView === 'verified'
+                    ? 'bg-emerald-800/80 border-[#00ffcc] text-white shadow'
+                    : 'bg-black/45 border-white/15 text-[#00ffcc] hover:border-[#00ffcc]/50'
                 }`}
               >
-                <KeyRound className="w-3.5 h-3.5" />
-                <span>کوپن جنریٹر</span>
+                <div className="text-base font-mono">{verifiedCount}</div>
+                <div className="truncate">تصدیق شدہ</div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveView('blacklist')}
+                className={`p-2 rounded-xl border transition cursor-pointer ${
+                  activeView === 'blacklist'
+                    ? 'bg-rose-700/80 border-rose-400 text-white shadow'
+                    : 'bg-black/45 border-white/15 text-rose-300 hover:border-rose-400/50'
+                }`}
+              >
+                <div className="text-base font-mono">{combinedBlacklist.length}</div>
+                <div className="truncate">بلیک لسٹ</div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveView('generator')}
+                className={`p-2 rounded-xl border transition cursor-pointer flex flex-col items-center justify-center ${
+                  activeView === 'generator'
+                    ? 'bg-[#ffd700] border-white text-black shadow'
+                    : 'bg-black/45 border-[#ffd700]/40 text-[#ffd700] hover:bg-[#ffd700]/15'
+                }`}
+              >
+                <KeyRound className="w-4 h-4 mb-0.5" />
+                <div className="truncate">کوپن کوڈ</div>
               </button>
             </div>
 
-            {/* TAB: CUSTOMERS */}
-            {activeTab === 'users' && (
-              <div className="space-y-3">
+            {/* CUSTOMERS VIEW (all / pending / verified) */}
+            {(activeView === 'all' || activeView === 'pending' || activeView === 'verified') && (
+              <div className="space-y-2.5">
                 <div className="text-xs text-gray-300 font-semibold flex justify-between items-center">
-                  <span>رجسٹرڈ کسٹمرز ({combinedUsers.length}):</span>
+                  <span className="flex items-center gap-1">
+                    <Users className="w-3.5 h-3.5 text-[#00ffcc]" />
+                    رجسٹرڈ کسٹمرز ({visibleUsers.length})
+                  </span>
                   <span className="text-[10px] text-gray-400">1-کلک پر ریموٹ بلاک / بحال کریں</span>
                 </div>
 
                 <div className="max-h-72 overflow-y-auto space-y-2 pr-1">
-                  {combinedUsers.length === 0 ? (
+                  {visibleUsers.length === 0 ? (
                     <div className="text-center py-8 text-xs text-gray-400 bg-black/30 rounded-xl border border-gray-800">
-                      ابھی تک کوئی کسٹمر رجسٹر نہیں ہوا ہے۔
+                      اس فہرست میں فی الحال کوئی کسٹمر موجود نہیں ہے۔
                     </div>
                   ) : (
-                    combinedUsers.map((user, idx) => {
+                    visibleUsers.map((user, idx) => {
                       const userIsBlocked =
                         user.status === 'blocked' ||
                         isUserBlocked(user.phone, user.deviceId) ||
@@ -517,8 +586,8 @@ export const AdminPanelModal: React.FC<Props> = ({
               </div>
             )}
 
-            {/* TAB: BLACKLIST */}
-            {activeTab === 'blacklist' && (
+            {/* BLACKLIST VIEW */}
+            {activeView === 'blacklist' && (
               <div className="space-y-4">
                 <div className="bg-rose-950/40 border border-rose-500/40 rounded-xl p-3 text-xs text-gray-200">
                   <div className="font-bold text-rose-300 flex items-center gap-1 mb-1">
@@ -587,8 +656,8 @@ export const AdminPanelModal: React.FC<Props> = ({
               </div>
             )}
 
-            {/* TAB: COUPON GENERATOR */}
-            {activeTab === 'generator' && (
+            {/* COUPON GENERATOR VIEW */}
+            {activeView === 'generator' && (
               <div className="space-y-4">
                 <form onSubmit={handleGenerateCode} className="space-y-3 bg-black/40 p-4 rounded-xl border border-gray-700">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

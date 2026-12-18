@@ -1,8 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   ShieldAlert,
-  Users,
   Ban,
   KeyRound,
   CheckCircle2,
@@ -19,6 +18,12 @@ import {
   Download,
   RefreshCw,
   Lock,
+  Bell,
+  BellRing,
+  Volume2,
+  VolumeX,
+  Share,
+  X,
 } from 'lucide-react';
 import { auth } from '../firebase';
 import {
@@ -27,17 +32,13 @@ import {
   adminSetBlacklistKey,
   adminToggleUserAccess,
   CloudBlacklistRecord,
-  completeAdminLoginFromGmailPaste,
-  detectRuntimePlatform,
-  isAdminEmailPendingVerification,
+  consumeAdminRedirectSignIn,
+  ExtraCollectionAlert,
   isAuthorizedAdminUser,
-  reloadCurrentAdminUser,
-  resendAdminVerificationEmail,
-  sendAdminGmailMagicLink,
-  sendAdminPasswordSetupEmail,
-  signInAdminWithEmail,
+  RegistrationSnapshotEvents,
   signInAdminWithGoogle,
   signOutAdmin,
+  subscribeAdminExtraAlerts,
   subscribeAllRegistrations,
   subscribeCloudBlacklist,
 } from '../services/firebaseService';
@@ -48,30 +49,112 @@ import {
   openExternalUrl,
 } from '../utils/calculator';
 
-type AdminTab = 'customers' | 'blacklist' | 'generator';
-type CustomerFilter = 'all' | 'pending' | 'verified' | 'suspicious' | 'blocked';
+type AdminKpiView = 'all' | 'pending' | 'verified' | 'suspicious' | 'blacklist';
+
+interface AdminAlertItem {
+  id: string;
+  kind: 'new_registration' | 'suspicious' | 'extra';
+  title: string;
+  body: string;
+  phone?: string;
+  deviceId?: string;
+  couponCode?: string;
+  targetView: AdminKpiView;
+  createdAtLabel: string;
+  read: boolean;
+}
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
 
+function playNotificationChime(urgent = false): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    const ctx = new AudioCtx();
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => undefined);
+    }
+
+    const now = ctx.currentTime;
+    const notes = urgent ? [880, 660, 880] : [587.33, 880];
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = urgent ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.14);
+
+      gain.gain.setValueAtTime(0.001, now + idx * 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.22, now + idx * 0.14 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.14 + 0.28);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.14);
+      osc.stop(now + idx * 0.14 + 0.3);
+    });
+
+    window.setTimeout(() => {
+      void ctx.close().catch(() => undefined);
+    }, 1000);
+  } catch {
+    // Audio playback may be blocked prior to first user interaction
+  }
+}
+
+async function triggerSystemNotification(
+  title: string,
+  body: string,
+  tag: string
+): Promise<void> {
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  if (Notification.permission !== 'granted') return;
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.ready;
+      if (reg && typeof reg.showNotification === 'function') {
+        await reg.showNotification(title, {
+          body,
+          icon: './pwa-192x192.png',
+          badge: './pwa-192x192.png',
+          tag,
+        });
+        return;
+      }
+    }
+    new Notification(title, {
+      body,
+      icon: './pwa-192x192.png',
+      tag,
+    });
+  } catch {
+    // Fallback if browser denies constructor inside standalone/worker context
+  }
+}
+
 export default function AdminDashboardApp() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState('');
-  const [authNotice, setAuthNotice] = useState('');
   const [isSigningIn, setIsSigningIn] = useState(false);
-  const [loginMethod, setLoginMethod] = useState<'password' | 'gmailLink'>('password');
-  const [linkRequested, setLinkRequested] = useState(false);
-  const [emailPassword, setEmailPassword] = useState('');
-  const [pastedGmailLink, setPastedGmailLink] = useState('');
-  const isNativeApk = detectRuntimePlatform() === 'APK';
 
-  const [activeTab, setActiveTab] = useState<AdminTab>('customers');
-  const [filter, setFilter] = useState<CustomerFilter>('all');
+  // Top clickable KPI view selector (replaces duplicate bottom tabs)
+  const [activeView, setActiveView] = useState<AdminKpiView>('all');
   const [searchTerm, setSearchTerm] = useState('');
 
+  // Compact overlay panels triggered from header controls
+  const [showInbox, setShowInbox] = useState(false);
+  const [showGenerator, setShowGenerator] = useState(false);
+  const [showIosInstallGuide, setShowIosInstallGuide] = useState(false);
+
+  // Firestore data
   const [customers, setCustomers] = useState<RegisteredUser[]>([]);
   const [cloudBlacklist, setCloudBlacklist] = useState<CloudBlacklistRecord[]>([]);
   const [newBlockKey, setNewBlockKey] = useState('');
@@ -79,19 +162,64 @@ export default function AdminDashboardApp() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
+  // Real-time alert inbox + sound + Android/Browser Notification API
+  const [alerts, setAlerts] = useState<AdminAlertItem[]>([]);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('admin_sound_enabled') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+    return Notification.permission;
+  });
+
   // OTP Generator state
   const [otpPhone, setOtpPhone] = useState('');
   const [otpDevice, setOtpDevice] = useState('');
   const [generatedOtp, setGeneratedOtp] = useState('');
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
-  // PWA Install Prompt
+  // PWA Install State
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isStandalone, setIsStandalone] = useState(false);
+  const [isIosDevice, setIsIosDevice] = useState(false);
 
-  const showToastMsg = (msg: string) => {
+  const soundEnabledRef = useRef(soundEnabled);
+  soundEnabledRef.current = soundEnabled;
+
+  const showToastMsg = useCallback((msg: string) => {
     setToast(msg);
-    window.setTimeout(() => setToast(''), 4000);
-  };
+    window.setTimeout(() => setToast(''), 4500);
+  }, []);
+
+  const pushLiveAlert = useCallback((item: AdminAlertItem, urgent = false) => {
+    setAlerts((prev) => {
+      const deduped = prev.filter((a) => a.id !== item.id);
+      return [item, ...deduped].slice(0, 50);
+    });
+    if (soundEnabledRef.current) {
+      playNotificationChime(urgent);
+    }
+    void triggerSystemNotification(item.title, item.body, item.id);
+  }, []);
+
+  useEffect(() => {
+    const standaloneCheck =
+      window.matchMedia?.('(display-mode: standalone)').matches ||
+      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+    setIsStandalone(Boolean(standaloneCheck));
+    setIsIosDevice(/iphone|ipad|ipod/i.test(navigator.userAgent || ''));
+
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    return () => window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+  }, []);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => {
@@ -99,43 +227,69 @@ export default function AdminDashboardApp() {
       setAuthReady(true);
     });
 
-    // If opened directly from a Firebase Email Sign-In Link in browser/PWA
-    if (typeof window !== 'undefined' && window.location.href.includes('oobCode=')) {
-      completeAdminLoginFromGmailPaste(window.location.href)
-        .then((u) => {
+    void consumeAdminRedirectSignIn()
+      .then((u) => {
+        if (u) {
           setFirebaseUser(u);
-          window.history.replaceState({}, '', window.location.pathname);
-          showToastMsg('✅ جی میل لنک سے کامیابی سے لاگ ان ہو گیا!');
-        })
-        .catch(() => {
-          // If resetPassword link opened directly, ignore and let user paste/use UI
-        });
-    }
+          showToastMsg('✅ گوگل ایڈمن اکاؤنٹ کامیابی سے منسلک ہو گیا!');
+        }
+      })
+      .catch((err) => {
+        setAuthError(err instanceof Error ? err.message : 'گوگل سائن ان میں خرابی۔');
+      });
 
     return unsub;
-  }, []);
-
-  useEffect(() => {
-    const handler = (e: Event) => {
-      e.preventDefault();
-      setInstallPrompt(e as BeforeInstallPromptEvent);
-    };
-    window.addEventListener('beforeinstallprompt', handler);
-    return () => window.removeEventListener('beforeinstallprompt', handler);
-  }, []);
+  }, [showToastMsg]);
 
   const isAuthorizedGoogle = isAuthorizedAdminUser(firebaseUser);
-  const isFullyUnlocked = isAuthorizedGoogle;
 
   useEffect(() => {
-    if (!authReady || !isFullyUnlocked) {
+    if (!authReady || !isAuthorizedGoogle) {
       setCustomers([]);
       setCloudBlacklist([]);
       return;
     }
 
     const unsubRegs = subscribeAllRegistrations(
-      (list) => setCustomers(list),
+      (list: RegisteredUser[], events: RegistrationSnapshotEvents) => {
+        setCustomers(list);
+
+        if (!events.isInitial) {
+          events.added.forEach((reg) => {
+            const alertItem: AdminAlertItem = {
+              id: `reg_add_${reg.id || reg.phone}_${Date.now()}`,
+              kind: 'new_registration',
+              title: `نیا کسٹمر رجسٹرڈ: ${reg.name}`,
+              body: `موبائل: ${reg.phone} • ڈیوائس: ${reg.deviceId} • OTP: ${reg.couponCode}`,
+              phone: reg.phone,
+              deviceId: reg.deviceId,
+              couponCode: reg.couponCode,
+              targetView: reg.status === 'pending' ? 'pending' : 'all',
+              createdAtLabel: reg.registeredAt,
+              read: false,
+            };
+            pushLiveAlert(alertItem, false);
+            showToastMsg(`🔔 نیا کسٹمر: ${reg.name} (${reg.phone})`);
+          });
+
+          events.suspiciousEscalated.forEach((reg) => {
+            const alertItem: AdminAlertItem = {
+              id: `reg_susp_${reg.id || reg.phone}_${reg.attempts || 0}_${Date.now()}`,
+              kind: 'suspicious',
+              title: `⚠️ مشکوک سرگرمی: ${reg.name}`,
+              body: `${reg.attempts} غلط OTP کوششیں • موبائل: ${reg.phone} • ڈیوائس: ${reg.deviceId}`,
+              phone: reg.phone,
+              deviceId: reg.deviceId,
+              couponCode: reg.couponCode,
+              targetView: 'suspicious',
+              createdAtLabel: reg.registeredAt,
+              read: false,
+            };
+            pushLiveAlert(alertItem, true);
+            showToastMsg(`⚠️ مشکوک الرٹ: ${reg.name} (${reg.attempts} کوششیں)`);
+          });
+        }
+      },
       (err) => {
         showToastMsg('⚠️ ڈیٹا لوڈ کرنے میں مسئلہ: ' + err.message);
       }
@@ -148,20 +302,39 @@ export default function AdminDashboardApp() {
       }
     );
 
+    const unsubExtra = subscribeAdminExtraAlerts((extra: ExtraCollectionAlert) => {
+      pushLiveAlert(
+        {
+          id: `${extra.id}_${Date.now()}`,
+          kind: 'extra',
+          title: extra.title,
+          body: extra.detail,
+          phone: extra.phone,
+          targetView: 'all',
+          createdAtLabel: extra.createdAtLabel,
+          read: false,
+        },
+        false
+      );
+      showToastMsg(`🔔 ${extra.title}`);
+    });
+
     return () => {
       unsubRegs();
       unsubBlack();
+      unsubExtra();
     };
-  }, [authReady, isFullyUnlocked]);
-
+  }, [authReady, isAuthorizedGoogle, pushLiveAlert, showToastMsg]);
 
   const handleGoogleSignIn = async () => {
     setAuthError('');
-    setAuthNotice('');
     setIsSigningIn(true);
     try {
-      await signInAdminWithGoogle();
-      showToastMsg('✅ ایڈمن کلاؤڈ پورٹل کامیابی سے لاگ ان ہو گیا!');
+      const user = await signInAdminWithGoogle();
+      if (user) {
+        setFirebaseUser(user);
+        showToastMsg('✅ گوگل کلاؤڈ ایڈمن پورٹل کھل گیا!');
+      }
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'لاگ ان میں خرابی۔');
     } finally {
@@ -169,114 +342,65 @@ export default function AdminDashboardApp() {
     }
   };
 
-  const handleEmailSignIn = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError('');
-    setAuthNotice('');
-    setIsSigningIn(true);
-    try {
-      const user = await signInAdminWithEmail(emailPassword);
-      setFirebaseUser(user);
-      if (isAuthorizedAdminUser(user)) {
-        showToastMsg('✅ اب آپ مستقل طور پر لاگ ان ہو چکے ہیں — دوبارہ کوڈ نہیں مانگے گا!');
-      } else if (isAdminEmailPendingVerification(user)) {
-        setAuthNotice('تصدیقی ای میل بھیج دی گئی ہے۔ اپنی Gmail کھول کر لنک پر کلک کریں اور نیچے "تصدیق چیک کریں" دبائیں۔');
-      }
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'ای میل لاگ ان میں خرابی۔');
-    } finally {
-      setIsSigningIn(false);
-    }
-  };
-
-  const handleSendGmailAuthLink = async () => {
-    setAuthError('');
-    setAuthNotice('');
-    setIsSigningIn(true);
-    try {
-      await sendAdminPasswordSetupEmail();
-      setLinkRequested(true);
-      setAuthNotice(
-        `✅ ${ADMIN_EMAIL} پر لنک بھیج دیا گیا ہے!\n` +
-        'اب اپنی Gmail کھولیں، نیلے لنک پر کلک کر کے کوئی بھی 6 ہندسوں کا پاس ورڈ Save کریں، اور پھر اوپر سفید باکس میں وہی پاس ورڈ لکھ کر ایڈمن پینل کھول لیں۔'
-      );
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'ای میل بھیجنے میں مسئلہ۔');
-    } finally {
-      setIsSigningIn(false);
-    }
-  };
-
-  const handlePasteGmailLogin = async () => {
-    setAuthError('');
-    setAuthNotice('');
-    setIsSigningIn(true);
-    try {
-      const user = await completeAdminLoginFromGmailPaste(pastedGmailLink, emailPassword);
-      setFirebaseUser(user);
-      setPastedGmailLink('');
-      if (isAuthorizedAdminUser(user)) {
-        showToastMsg('✅ جی میل تصدیق مکمل! اب ایپ مستقل لاگ ان رہے گی۔');
-      }
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'لنک سے لاگ ان میں خرابی۔');
-    } finally {
-      setIsSigningIn(false);
-    }
-  };
-
-  const handleCheckEmailVerification = async () => {
-    setAuthError('');
-    setAuthNotice('');
-    setIsSigningIn(true);
-    try {
-      const refreshed = await reloadCurrentAdminUser();
-      setFirebaseUser(refreshed ? ({ ...refreshed } as User) : null);
-      if (isAuthorizedAdminUser(refreshed)) {
-        showToastMsg('✅ ای میل کی تصدیق مکمل ہو گئی!');
-      } else {
-        setAuthError('ابھی تک ای میل تصدیق نہیں ہوئی۔ Gmail ان باکس یا Spam میں لنک پر کلک کر کے دوبارہ چیک کریں۔');
-      }
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'تصدیق چیک کرنے میں مسئلہ۔');
-    } finally {
-      setIsSigningIn(false);
-    }
-  };
-
-  const handleResendVerification = async () => {
-    setAuthError('');
-    setAuthNotice('');
-    setIsSigningIn(true);
-    try {
-      await resendAdminVerificationEmail();
-      setAuthNotice(`✅ ${ADMIN_EMAIL} پر دوبارہ تصدیقی لنک بھیج دیا گیا ہے۔`);
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'لنک دوبارہ بھیجنے میں مسئلہ۔');
-    } finally {
-      setIsSigningIn(false);
-    }
-  };
-
   const handleLogout = async () => {
     await signOutAdmin();
-    setLinkRequested(false);
-    setPastedGmailLink('');
-    setEmailPassword('');
+    setAlerts([]);
+  };
+
+  const handleToggleSound = () => {
+    const next = !soundEnabled;
+    setSoundEnabled(next);
+    try {
+      localStorage.setItem('admin_sound_enabled', String(next));
+    } catch {
+      // ignore
+    }
+    if (next) {
+      playNotificationChime(false);
+    }
+  };
+
+  const handleRequestNotifications = async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setNotifPermission('unsupported');
+      return;
+    }
+    try {
+      const perm = await Notification.requestPermission();
+      setNotifPermission(perm);
+      if (perm === 'granted') {
+        playNotificationChime(false);
+        void triggerSystemNotification(
+          'AbuHamad Admin Control',
+          'لائیو کسٹمر الرٹس اور Android نوٹیفکیشنز فعال ہو گئے ہیں!',
+          'admin-notif-test'
+        );
+        showToastMsg('🔔 Android / براؤزر نوٹیفکیشنز آن ہو گئے!');
+      } else {
+        showToastMsg('⚠️ براؤزر کی سیٹنگز سے Notifications کی اجازت دیں۔');
+      }
+    } catch {
+      showToastMsg('⚠️ نوٹیفکیشن اجازت طلب کرنے میں مسئلہ۔');
+    }
   };
 
   const handleInstallPwa = async () => {
-    if (!installPrompt) return;
-    await installPrompt.prompt();
-    const res = await installPrompt.userChoice;
-    if (res.outcome === 'accepted') {
-      setInstallPrompt(null);
-      showToastMsg('✅ Admin App ہوم اسکرین پر انسٹال ہو رہی ہے!');
+    if (installPrompt) {
+      await installPrompt.prompt();
+      const res = await installPrompt.userChoice;
+      if (res.outcome === 'accepted') {
+        setInstallPrompt(null);
+        showToastMsg('✅ Admin App ہوم اسکرین پر انسٹال ہو رہی ہے!');
+      }
+      return;
+    }
+    if (isIosDevice) {
+      setShowIosInstallGuide((prev) => !prev);
     }
   };
 
   const handleCopy = (text: string) => {
-    navigator.clipboard.writeText(text).catch(() => {});
+    navigator.clipboard.writeText(text).catch(() => undefined);
     setCopiedCode(text);
     window.setTimeout(() => setCopiedCode(null), 2000);
   };
@@ -305,7 +429,7 @@ export default function AdminDashboardApp() {
       await adminToggleUserAccess(user, !isBlockedNow);
       showToastMsg(
         !isBlockedNow
-          ? `🚫 ${user.name} کو ریموٹ بلیک لسٹ میں شامل کر دیا گیا (تمام ڈیوائسز پر بلاک)۔`
+          ? `🚫 ${user.name} کو ریموٹ بلیک لسٹ میں شامل کر دیا گیا۔`
           : `✅ ${user.name} کو بحال کر دیا گیا۔`
       );
     } catch (err) {
@@ -364,21 +488,32 @@ export default function AdminDashboardApp() {
     setGeneratedOtp(calculateExpectedOtp(otpPhone.trim(), otpDevice.trim()));
   };
 
+  const markAllAlertsRead = () => {
+    setAlerts((prev) => prev.map((a) => ({ ...a, read: true })));
+  };
+
+  // Live KPI Counts
+  const isUserInBlacklist = (c: RegisteredUser) =>
+    c.status === 'blocked' ||
+    cloudBlacklist.some((b) => b.key === c.deviceId || c.phone.includes(b.key));
+
   const totalCount = customers.length;
-  const verifiedCount = customers.filter((c) => c.status === 'verified').length;
-  const pendingCount = customers.filter((c) => c.status === 'pending').length;
-  const alertCount = customers.filter(
-    (c) => c.status === 'blocked' || c.status === 'suspicious' || (c.attempts || 0) >= 3
+  const pendingCount = customers.filter((c) => c.status === 'pending' && !isUserInBlacklist(c)).length;
+  const verifiedCount = customers.filter((c) => c.status === 'verified' && !isUserInBlacklist(c)).length;
+  const suspiciousCount = customers.filter(
+    (c) => (c.status === 'suspicious' || (c.attempts || 0) >= 3) && !isUserInBlacklist(c)
   ).length;
+  const blacklistCount = cloudBlacklist.length;
+  const unreadAlertsCount = alerts.filter((a) => !a.read).length;
 
   const filteredCustomers = customers.filter((c) => {
-    const isBlockedUser =
-      c.status === 'blocked' ||
-      cloudBlacklist.some((b) => b.key === c.deviceId || c.phone.includes(b.key));
-    if (filter === 'pending' && c.status !== 'pending') return false;
-    if (filter === 'verified' && (c.status !== 'verified' || isBlockedUser)) return false;
-    if (filter === 'suspicious' && c.status !== 'suspicious' && (c.attempts || 0) < 3) return false;
-    if (filter === 'blocked' && !isBlockedUser) return false;
+    const blocked = isUserInBlacklist(c);
+    if (activeView === 'pending' && (c.status !== 'pending' || blocked)) return false;
+    if (activeView === 'verified' && (c.status !== 'verified' || blocked)) return false;
+    if (activeView === 'suspicious' && (blocked || (c.status !== 'suspicious' && (c.attempts || 0) < 3))) {
+      return false;
+    }
+    if (activeView === 'blacklist' && !blocked) return false;
 
     const q = searchTerm.trim().toLowerCase();
     if (!q) return true;
@@ -389,6 +524,14 @@ export default function AdminDashboardApp() {
     );
   });
 
+  const viewTitleMap: Record<AdminKpiView, string> = {
+    all: 'تمام رجسٹرڈ کسٹمرز',
+    pending: 'نئے کسٹمرز (OTP انتظار)',
+    verified: 'تصدیق شدہ (ان لاک) کسٹمرز',
+    suspicious: 'مشکوک / چوری الرٹ کسٹمرز',
+    blacklist: 'ریموٹ بلیک لسٹ و بلاک شدہ کسٹمرز',
+  };
+
   return (
     <div
       className="min-h-screen bg-gradient-to-b from-[#041811] via-[#07241a] to-[#020a07] text-white p-3 sm:p-5"
@@ -396,7 +539,7 @@ export default function AdminDashboardApp() {
     >
       <div className="max-w-3xl mx-auto space-y-4 pb-10">
         {/* Top Bar */}
-        <header className="flex items-center justify-between gap-2 bg-black/60 border-2 border-[#ffd700]/60 rounded-2xl p-3.5 shadow-xl">
+        <header className="flex flex-wrap items-center justify-between gap-2 bg-black/65 border-2 border-[#ffd700]/60 rounded-2xl p-3.5 shadow-xl">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-[#ffd700] to-[#b8860b] text-black font-black flex items-center justify-center shrink-0 shadow">
               <ShieldAlert className="w-6 h-6" />
@@ -406,13 +549,13 @@ export default function AdminDashboardApp() {
                 ابوحماد گرافکس • ایڈمن کنٹرول ایپ
               </h1>
               <p className="text-[11px] text-emerald-300 font-bold truncate">
-                لائیو کسٹمر مانیٹرنگ، OTP و ریموٹ بلیک لسٹ سسٹم
+                لائیو کسٹمر مانیٹرنگ، OTP و ریموٹ بلیک لسٹ
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {installPrompt && (
+            {!isStandalone && (installPrompt || isIosDevice) && (
               <button
                 type="button"
                 onClick={handleInstallPwa}
@@ -422,18 +565,85 @@ export default function AdminDashboardApp() {
                 <span>انسٹال ایپ</span>
               </button>
             )}
-            {isFullyUnlocked && (
-              <button
-                type="button"
-                onClick={handleLogout}
-                title="ایڈمن لاگ آؤٹ"
-                className="p-2 bg-rose-950/80 hover:bg-rose-900 border border-rose-500/50 text-rose-200 rounded-xl cursor-pointer"
-              >
-                <LogOut className="w-4 h-4" />
-              </button>
+
+            {isAuthorizedGoogle && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowInbox((v) => !v);
+                    setShowGenerator(false);
+                    if (!showInbox) markAllAlertsRead();
+                  }}
+                  title="لائیو الرٹس ان باکس"
+                  className={`relative p-2 rounded-xl border cursor-pointer transition ${
+                    showInbox
+                      ? 'bg-amber-500 text-black border-amber-300'
+                      : 'bg-black/50 text-[#ffd700] border-[#ffd700]/40 hover:bg-white/10'
+                  }`}
+                >
+                  {unreadAlertsCount > 0 ? <BellRing className="w-4 h-4 animate-pulse" /> : <Bell className="w-4 h-4" />}
+                  {unreadAlertsCount > 0 && (
+                    <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-black flex items-center justify-center">
+                      {unreadAlertsCount}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowGenerator((v) => !v);
+                    setShowInbox(false);
+                  }}
+                  title="OTP کوپن جنریٹر"
+                  className={`p-2 rounded-xl border cursor-pointer transition ${
+                    showGenerator
+                      ? 'bg-[#ffd700] text-black border-white'
+                      : 'bg-black/50 text-[#ffd700] border-[#ffd700]/40 hover:bg-white/10'
+                  }`}
+                >
+                  <KeyRound className="w-4 h-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleSound}
+                  title={soundEnabled ? 'آواز بند کریں' : 'آواز آن کریں'}
+                  className={`p-2 rounded-xl border cursor-pointer transition ${
+                    soundEnabled
+                      ? 'bg-emerald-950 text-[#00ffcc] border-[#00ffcc]/40'
+                      : 'bg-black/50 text-gray-400 border-white/15'
+                  }`}
+                >
+                  {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  title="ایڈمن لاگ آؤٹ"
+                  className="p-2 bg-rose-950/80 hover:bg-rose-900 border border-rose-500/50 text-rose-200 rounded-xl cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
+              </>
             )}
           </div>
         </header>
+
+        {/* iOS Safari Add-to-Home-Screen Guide */}
+        {showIosInstallGuide && !isStandalone && (
+          <div className="p-3 rounded-2xl bg-emerald-950/90 border border-[#00ffcc]/50 text-xs text-emerald-100 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Share className="w-4 h-4 text-[#00ffcc] shrink-0" />
+              <span>iPhone/iPad پر انسٹال کرنے کے لیے Safari میں <strong>Share</strong> بٹن دبائیں اور <strong>Add to Home Screen</strong> منتخب کریں۔</span>
+            </div>
+            <button type="button" onClick={() => setShowIosInstallGuide(false)} className="p-1 text-gray-300 cursor-pointer">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         {/* Status Toast */}
         {toast && (
@@ -442,26 +652,25 @@ export default function AdminDashboardApp() {
           </div>
         )}
 
-        {/* Auth Gate */}
+        {/* Auth Gate — Strict 1-Tap Google Sign-In ONLY */}
         {!authReady ? (
           <div className="max-w-md mx-auto bg-black/60 border-2 border-[#ffd700]/50 rounded-3xl p-8 text-center space-y-3 mt-10">
             <RefreshCw className="w-8 h-8 text-[#00ffcc] mx-auto animate-spin" />
             <p className="text-xs font-bold text-gray-300">ایڈمن سیشن چیک ہو رہا ہے...</p>
           </div>
-        ) : !isFullyUnlocked ? (
+        ) : !isAuthorizedGoogle ? (
           <div className="max-w-md mx-auto bg-black/60 border-2 border-[#ffd700] rounded-3xl p-5 sm:p-6 text-center space-y-4 shadow-2xl mt-5">
             <div className="space-y-1">
               <ShieldAlert className="w-11 h-11 text-[#00ffcc] mx-auto" />
-              <h2 className="text-lg font-black text-[#ffd700]">ایڈمن ایپ تصدیق</h2>
+              <h2 className="text-lg font-black text-[#ffd700]">ایڈمن 1-ٹاپ گوگل لاگ ان</h2>
               <p className="text-[11px] text-gray-300 leading-relaxed">
-                صرف ایک بار تصدیق کریں — اس کے بعد ایپ ہمیشہ کھلی رہے گی
+                سیکیورٹی کے لیے صرف مجاز گوگل اکاؤنٹ سے سائن ان کریں — ایک بار لاگ ان کے بعد ایپ ہمیشہ کھلی رہے گی۔
               </p>
             </div>
 
-            {/* Locked Admin Email Field (Cannot be changed by anyone else) */}
             <div className="bg-emerald-950/60 border border-[#00ffcc]/40 rounded-2xl p-3 space-y-1 text-right">
               <label className="text-[11px] text-[#00ffcc] font-black flex items-center justify-between">
-                <span>مجاز ایڈمن جی میل (تبدیل نہیں ہو سکتا)</span>
+                <span>مجاز ایڈمن ای میل</span>
                 <Lock className="w-3.5 h-3.5" />
               </label>
               <input
@@ -474,15 +683,18 @@ export default function AdminDashboardApp() {
               />
             </div>
 
-            {firebaseUser && !isAuthorizedGoogle && !isAdminEmailPendingVerification(firebaseUser) && (
-              <div className="p-2.5 rounded-xl bg-rose-950 border border-rose-500 text-rose-200 text-xs font-bold">
-                موجودہ ای میل ({firebaseUser.email}) مجاز نہیں ہے۔ براہ کرم {ADMIN_EMAIL} استعمال کریں۔
-              </div>
-            )}
-
-            {authNotice && (
-              <div className="p-2.5 rounded-xl bg-emerald-950 border border-emerald-500 text-emerald-200 text-xs font-bold leading-relaxed">
-                {authNotice}
+            {firebaseUser && (
+              <div className="p-2.5 rounded-xl bg-rose-950 border border-rose-500 text-rose-200 text-xs font-bold space-y-2">
+                <div>
+                  موجودہ ای میل ({firebaseUser.email || 'نامعلوم'}) مجاز نہیں ہے یا تصدیق شدہ نہیں۔ براہ کرم {ADMIN_EMAIL} استعمال کریں۔
+                </div>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="px-3 py-1 bg-rose-700 hover:bg-rose-600 text-white rounded-lg text-[11px] font-black cursor-pointer"
+                >
+                  موجودہ اکاؤنٹ لاگ آؤٹ کریں
+                </button>
               </div>
             )}
 
@@ -492,442 +704,193 @@ export default function AdminDashboardApp() {
               </div>
             )}
 
-            {isAdminEmailPendingVerification(firebaseUser) ? (
-              <div className="space-y-2.5 bg-amber-950/50 border border-amber-500/50 rounded-2xl p-4">
-                <p className="text-xs text-amber-200 font-bold leading-relaxed">
-                  آپ کا ای میل اکاؤنٹ لاگ ان ہے مگر تصدیق باقی ہے۔ اپنی Gmail کھول کر تصدیقی لنک پر کلک کریں:
-                </p>
-                <button
-                  type="button"
-                  onClick={handleCheckEmailVerification}
-                  disabled={isSigningIn}
-                  className="w-full py-3 bg-[#00ffcc] text-black font-black text-xs rounded-xl cursor-pointer shadow"
-                >
-                  {isSigningIn ? 'چیک ہو رہا ہے...' : '✅ میں نے تصدیق کر دی — آگے بڑھیں'}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleResendVerification}
-                  disabled={isSigningIn}
-                  className="w-full py-2.5 bg-black/50 border border-amber-400/50 text-amber-200 font-bold text-xs rounded-xl cursor-pointer"
-                >
-                  دوبارہ تصدیقی لنک بھیجیں
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {!isNativeApk && (
-                  <button
-                    type="button"
-                    onClick={handleGoogleSignIn}
-                    disabled={isSigningIn}
-                    className="w-full py-3 px-4 bg-white hover:bg-gray-100 text-black font-black text-sm rounded-xl shadow-lg flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    {isSigningIn ? <RefreshCw className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4 text-emerald-700" />}
-                    <span>گوگل اکاؤنٹ سے سائن ان کریں</span>
-                  </button>
-                )}
-
-                {loginMethod === 'password' ? (
-                  <form
-                    onSubmit={handleEmailSignIn}
-                    className="space-y-3 bg-black/40 border border-white/15 rounded-2xl p-3.5 text-right"
-                  >
-                    <input
-                      type="password"
-                      value={emailPassword}
-                      onChange={(e) => setEmailPassword(e.target.value)}
-                      placeholder="اپنا 6+ ہندسوں کا کوڈ / پاس ورڈ لکھیں"
-                      dir="ltr"
-                      className="w-full py-3 px-3 rounded-xl bg-white text-black font-black text-sm text-center border-2 border-[#ffd700] outline-none"
-                      required
-                    />
-                    <button
-                      type="submit"
-                      disabled={isSigningIn}
-                      className="w-full py-3 bg-gradient-to-r from-[#ffd700] to-[#b8860b] text-black font-black text-sm rounded-xl cursor-pointer shadow-lg"
-                    >
-                      {isSigningIn ? 'کھل رہا ہے...' : 'ایڈمن پینل کھولیں'}
-                    </button>
-
-                    <div className="pt-2.5 border-t border-white/10 space-y-2 text-center">
-                      <p className="text-[11px] text-emerald-300 font-bold leading-relaxed">
-                        پہلی بار پاس ورڈ سیٹ کرنے کے لیے نیچے بٹن دبائیں، پھر Gmail میں آئے لنک پر کلک کر کے کوئی بھی 6 ہندسوں کا کوڈ Save کریں:
-                      </p>
-                      <button
-                        type="button"
-                        onClick={handleSendGmailAuthLink}
-                        disabled={isSigningIn}
-                        className="w-full py-2.5 bg-emerald-900/80 hover:bg-emerald-800 border border-[#00ffcc]/50 text-[#00ffcc] font-black text-xs rounded-xl cursor-pointer"
-                      >
-                        {linkRequested ? 'دوبارہ جی میل پر پاس ورڈ لنک بھیجیں' : 'جی میل پر پاس ورڈ سیٹ لنک بھیجیں'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setLoginMethod('gmailLink');
-                          setAuthError('');
-                        }}
-                        className="w-full text-[11px] text-gray-300 underline font-bold pt-1 cursor-pointer"
-                      >
-                        یا Gmail لنک یہاں پیسٹ کر کے سیٹ کریں
-                      </button>
-                    </div>
-                  </form>
-                ) : (
-                  <div className="space-y-2.5 bg-black/40 border border-white/15 rounded-2xl p-3.5 text-right">
-                    <button
-                      type="button"
-                      onClick={handleSendGmailAuthLink}
-                      disabled={isSigningIn}
-                      className="w-full py-3 bg-gradient-to-r from-[#ffd700] to-[#b8860b] text-black font-black text-sm rounded-xl cursor-pointer shadow-lg"
-                    >
-                      {isSigningIn
-                        ? 'بھیجا جا رہا ہے...'
-                        : linkRequested
-                          ? 'دوبارہ جی میل پر لنک بھیجیں'
-                          : 'سبمٹ کریں (جی میل پر لنک بھیجیں)'}
-                    </button>
-
-                    <div className="space-y-2 pt-2 border-t border-white/10">
-                      <input
-                        type="password"
-                        value={emailPassword}
-                        onChange={(e) => setEmailPassword(e.target.value)}
-                        placeholder="پہلے اپنا 6+ ہندسوں کا نیا کوڈ یہاں لکھیں"
-                        dir="ltr"
-                        className="w-full py-2.5 px-3 rounded-xl bg-white text-black font-bold text-xs text-center border-2 border-[#ffd700] outline-none"
-                      />
-                      <input
-                        type="text"
-                        value={pastedGmailLink}
-                        onChange={(e) => setPastedGmailLink(e.target.value)}
-                        placeholder="Gmail سے کاپی کیا ہوا لنک یہاں پیسٹ کریں"
-                        dir="ltr"
-                        className="w-full py-2.5 px-3 rounded-xl bg-white text-black font-mono text-xs text-center border-2 border-[#00ffcc] outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={handlePasteGmailLogin}
-                        disabled={isSigningIn || !pastedGmailLink.trim()}
-                        className="w-full py-3 bg-[#00ffcc] disabled:opacity-40 text-black font-black text-xs rounded-xl cursor-pointer shadow"
-                      >
-                        {isSigningIn ? 'تصدیق ہو رہی ہے...' : 'تصدیق کریں اور ایڈمن پینل کھولیں'}
-                      </button>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setLoginMethod('password');
-                        setAuthError('');
-                      }}
-                      className="w-full text-[11px] text-[#ffd700] underline font-bold text-center pt-1 cursor-pointer"
-                    >
-                      واپس کوڈ / پاس ورڈ لاگ ان پر جائیں
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
+            <button
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={isSigningIn}
+              className="w-full py-3.5 px-4 bg-white hover:bg-gray-100 text-black font-black text-sm rounded-xl shadow-lg flex items-center justify-center gap-2 cursor-pointer transition active:scale-95"
+            >
+              {isSigningIn ? (
+                <RefreshCw className="w-4 h-4 animate-spin" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+              )}
+              <span>{isSigningIn ? 'سائن ان ہو رہا ہے...' : 'گوگل اکاؤنٹ سے سائن ان کریں (1-Tap)'}</span>
+            </button>
           </div>
         ) : (
           /* LIVE ADMIN WORKSPACE */
           <div className="space-y-4">
-            {/* 4 Live KPI Cards */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              <div className="bg-black/50 border border-white/15 rounded-2xl p-3 text-center">
-                <div className="text-[11px] text-gray-300 font-bold">کل رجسٹرڈ</div>
-                <div className="text-2xl font-black text-white font-mono mt-0.5">{totalCount}</div>
-              </div>
-              <div className="bg-emerald-950/60 border border-emerald-500/40 rounded-2xl p-3 text-center">
-                <div className="text-[11px] text-emerald-300 font-bold">تصدیق شدہ (ان لاک)</div>
-                <div className="text-2xl font-black text-[#00ffcc] font-mono mt-0.5">{verifiedCount}</div>
-              </div>
-              <div className="bg-amber-950/60 border border-amber-500/40 rounded-2xl p-3 text-center">
-                <div className="text-[11px] text-amber-300 font-bold">نئے / زیرِ التواء</div>
-                <div className="text-2xl font-black text-[#ffd700] font-mono mt-0.5">{pendingCount}</div>
-              </div>
-              <div className="bg-rose-950/60 border border-rose-500/40 rounded-2xl p-3 text-center">
-                <div className="text-[11px] text-rose-300 font-bold">مشکوک / بلاک</div>
-                <div className="text-2xl font-black text-rose-400 font-mono mt-0.5">{alertCount}</div>
-              </div>
-            </div>
-
-            {/* Navigation Tabs */}
-            <div className="grid grid-cols-3 gap-1.5 bg-black/50 p-1.5 rounded-2xl border border-[#ffd700]/30 text-xs font-black">
-              <button
-                type="button"
-                onClick={() => setActiveTab('customers')}
-                className={`py-2.5 px-2 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer transition ${
-                  activeTab === 'customers' ? 'bg-emerald-600 text-white shadow' : 'text-gray-300 hover:text-white'
-                }`}
-              >
-                <Users className="w-4 h-4" />
-                <span>کسٹمرز ({totalCount})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('blacklist')}
-                className={`py-2.5 px-2 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer transition ${
-                  activeTab === 'blacklist' ? 'bg-rose-600 text-white shadow' : 'text-gray-300 hover:text-white'
-                }`}
-              >
-                <Ban className="w-4 h-4" />
-                <span>بلیک لسٹ ({cloudBlacklist.length})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('generator')}
-                className={`py-2.5 px-2 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer transition ${
-                  activeTab === 'generator' ? 'bg-[#ffd700] text-black shadow' : 'text-gray-300 hover:text-white'
-                }`}
-              >
-                <KeyRound className="w-4 h-4" />
-                <span>کوپن جنریٹر</span>
-              </button>
-            </div>
-
-            {/* TAB 1: LIVE CUSTOMERS MONITOR */}
-            {activeTab === 'customers' && (
-              <div className="space-y-3">
-                {/* Search + Filter */}
-                <div className="bg-black/45 border border-white/15 rounded-2xl p-3 space-y-2.5">
-                  <div className="relative">
-                    <input
-                      type="text"
-                      value={searchTerm}
-                      onChange={(e) => setSearchTerm(e.target.value)}
-                      placeholder="نام، موبائل نمبر یا ڈیوائس آئی ڈی تلاش کریں..."
-                      className="w-full py-2.5 pr-9 pl-3 rounded-xl bg-white text-black font-bold text-xs outline-none"
-                    />
-                    <Search className="w-4 h-4 text-gray-500 absolute right-3 top-3" />
-                  </div>
-
-                  <div className="flex flex-wrap gap-1.5 text-[11px] font-bold">
-                    {(
-                      [
-                        ['all', 'سب'],
-                        ['pending', 'نئے (OTP انتظار)'],
-                        ['verified', 'تصدیق شدہ'],
-                        ['suspicious', 'مشکوک / چوری الرٹ'],
-                        ['blocked', 'بلاک شدہ'],
-                      ] as [CustomerFilter, string][]
-                    ).map(([key, label]) => (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => setFilter(key)}
-                        className={`px-2.5 py-1 rounded-lg border cursor-pointer transition ${
-                          filter === key
-                            ? 'bg-[#ffd700] text-black border-[#ffd700]'
-                            : 'bg-black/50 text-gray-300 border-white/15 hover:text-white'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
+            {/* Notification Permission Strip (if not yet granted) */}
+            {notifPermission === 'default' && (
+              <div className="bg-amber-950/60 border border-amber-400/60 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 text-amber-200 font-bold">
+                  <BellRing className="w-4 h-4 text-[#ffd700] shrink-0" />
+                  <span>نئے کسٹمر آنے پر فوراً موبائل نوٹیفکیشن و گھنٹی پانے کے لیے اجازت آن کریں:</span>
                 </div>
-
-                {/* Customer Cards */}
-                {filteredCustomers.length === 0 ? (
-                  <div className="bg-black/40 border border-white/10 rounded-2xl p-8 text-center text-xs text-gray-400 font-bold">
-                    ابھی تک اس فہرست میں کوئی کسٹمر موجود نہیں ہے۔
-                  </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    {filteredCustomers.map((user) => {
-                      const isBlockedNow =
-                        user.status === 'blocked' ||
-                        cloudBlacklist.some((b) => b.key === user.deviceId || user.phone.includes(b.key));
-                      const isSuspicious = user.status === 'suspicious' || (user.attempts || 0) >= 3;
-                      const regKey = user.id || user.phone;
-                      const isBusy = busyId === regKey;
-
-                      return (
-                        <div
-                          key={regKey}
-                          className={`rounded-2xl border-2 p-3.5 space-y-2.5 shadow-lg transition ${
-                            isBlockedNow
-                              ? 'bg-rose-950/50 border-rose-500'
-                              : isSuspicious
-                              ? 'bg-amber-950/40 border-amber-500'
-                              : 'bg-black/55 border-emerald-500/35'
-                          }`}
-                        >
-                          {/* Top Row */}
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className="font-black text-sm text-[#ffd700] truncate">{user.name}</span>
-                              <span className="px-2 py-0.5 rounded bg-white/10 text-gray-200 font-mono text-[10px] font-bold">
-                                {user.platform || 'WEB'}
-                              </span>
-                            </div>
-
-                            <div className="flex items-center gap-1.5">
-                              {isBlockedNow ? (
-                                <span className="px-2 py-0.5 rounded-lg bg-rose-600 text-white text-[10px] font-black inline-flex items-center gap-1">
-                                  <Ban className="w-3 h-3" /> بلاک شدہ
-                                </span>
-                              ) : isSuspicious ? (
-                                <span className="px-2 py-0.5 rounded-lg bg-amber-500 text-black text-[10px] font-black inline-flex items-center gap-1">
-                                  <AlertTriangle className="w-3 h-3" /> مشکوک ({user.attempts} غلط کوششیں)
-                                </span>
-                              ) : user.status === 'verified' ? (
-                                <span className="px-2 py-0.5 rounded-lg bg-emerald-700 text-white text-[10px] font-black inline-flex items-center gap-1">
-                                  <CheckCircle2 className="w-3 h-3" /> تصدیق شدہ
-                                </span>
-                              ) : (
-                                <span className="px-2 py-0.5 rounded-lg bg-sky-700 text-white text-[10px] font-black inline-flex items-center gap-1">
-                                  <Clock className="w-3 h-3" /> نیا (OTP انتظار)
-                                </span>
-                              )}
-                            </div>
-                          </div>
-
-                          {/* Details Row */}
-                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] bg-black/35 p-2 rounded-xl border border-white/10">
-                            <div>
-                              <span className="text-gray-400">موبائل: </span>
-                              <span className="font-mono font-bold text-white" dir="ltr">{user.phone}</span>
-                            </div>
-                            <div>
-                              <span className="text-gray-400">ڈیوائس ID: </span>
-                              <span className="font-mono font-bold text-[#00ffcc]">{user.deviceId}</span>
-                            </div>
-                            <div className="col-span-2 sm:col-span-1 text-gray-300 text-[10px] flex items-center gap-1">
-                              <Smartphone className="w-3 h-3 text-gray-400" />
-                              <span>{user.registeredAt}</span>
-                            </div>
-                          </div>
-
-                          {/* OTP + Actions Row */}
-                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-[11px] text-gray-300">OTP کوڈ:</span>
-                              <span className="font-mono font-black text-sm text-[#00ffcc] bg-black/60 px-2 py-0.5 rounded border border-[#00ffcc]/30">
-                                {user.couponCode}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => handleCopy(user.couponCode)}
-                                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
-                                title="کوڈ کاپی کریں"
-                              >
-                                {copiedCode === user.couponCode ? (
-                                  <Check className="w-3.5 h-3.5 text-emerald-400" />
-                                ) : (
-                                  <Copy className="w-3.5 h-3.5" />
-                                )}
-                              </button>
-                            </div>
-
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleSendWhatsAppOtp(user.phone, user.couponCode, user.name)}
-                                className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[11px] font-black flex items-center gap-1 cursor-pointer"
-                              >
-                                <MessageCircle className="w-3.5 h-3.5 fill-current" />
-                                <span>واٹس ایپ کوڈ</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => handleToggleBlock(user)}
-                                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black flex items-center gap-1 cursor-pointer ${
-                                  isBlockedNow
-                                    ? 'bg-sky-600 hover:bg-sky-500 text-white'
-                                    : 'bg-rose-600 hover:bg-rose-500 text-white'
-                                }`}
-                              >
-                                {isBlockedNow ? <Unlock className="w-3.5 h-3.5" /> : <Ban className="w-3.5 h-3.5" />}
-                                <span>{isBlockedNow ? 'بحال کریں' : 'فوری بلاک'}</span>
-                              </button>
-
-                              {user.id && (
-                                confirmDeleteId === user.id ? (
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => handleDeleteReg(user.id!)}
-                                    className="px-2 py-1.5 bg-rose-700 text-white rounded-xl text-[10px] font-black cursor-pointer"
-                                  >
-                                    پکا حذف؟
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteId(user.id!)}
-                                    className="p-1.5 bg-white/10 hover:bg-rose-900 text-gray-300 hover:text-white rounded-xl cursor-pointer"
-                                    title="حذف کریں"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                )
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+                <button
+                  type="button"
+                  onClick={handleRequestNotifications}
+                  className="px-3 py-1.5 bg-[#ffd700] hover:bg-[#ffe040] text-black font-black rounded-xl text-[11px] cursor-pointer shadow shrink-0"
+                >
+                  نوٹیفکیشن آن کریں
+                </button>
               </div>
             )}
 
-            {/* TAB 2: REMOTE BLACKLIST */}
-            {activeTab === 'blacklist' && (
-              <div className="bg-black/50 border border-rose-500/40 rounded-2xl p-4 space-y-4">
-                <div className="text-xs text-gray-200 leading-relaxed bg-rose-950/40 border border-rose-500/30 p-3 rounded-xl">
-                  یہاں سے بلاک کیا گیا موبائل نمبر یا ڈیوائس آئی ڈی تمام صارفین کے موبائل ایپس (APK اور PWA) پر فوراً لاگو ہو جاتی ہے۔
+            {/* 5 Clickable KPI Count Cards (Direct Filtering — No Duplicate Bottom Tabs) */}
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveView('all')}
+                className={`rounded-2xl p-3 text-center border-2 transition cursor-pointer ${
+                  activeView === 'all'
+                    ? 'bg-emerald-950/80 border-[#00ffcc] shadow-lg scale-[1.01]'
+                    : 'bg-black/50 border-white/15 hover:border-white/40'
+                }`}
+              >
+                <div className="text-[11px] text-gray-200 font-bold">کل کسٹمرز</div>
+                <div className="text-2xl font-black text-white font-mono mt-0.5">{totalCount}</div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveView('pending')}
+                className={`rounded-2xl p-3 text-center border-2 transition cursor-pointer ${
+                  activeView === 'pending'
+                    ? 'bg-sky-950/85 border-sky-400 shadow-lg scale-[1.01]'
+                    : 'bg-sky-950/40 border-sky-500/35 hover:border-sky-400/70'
+                }`}
+              >
+                <div className="text-[11px] text-sky-200 font-bold">نئے / OTP انتظار</div>
+                <div className="text-2xl font-black text-sky-300 font-mono mt-0.5">{pendingCount}</div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveView('verified')}
+                className={`rounded-2xl p-3 text-center border-2 transition cursor-pointer ${
+                  activeView === 'verified'
+                    ? 'bg-emerald-950/90 border-[#00ffcc] shadow-lg scale-[1.01]'
+                    : 'bg-emerald-950/45 border-emerald-500/35 hover:border-[#00ffcc]/70'
+                }`}
+              >
+                <div className="text-[11px] text-emerald-200 font-bold">تصدیق شدہ</div>
+                <div className="text-2xl font-black text-[#00ffcc] font-mono mt-0.5">{verifiedCount}</div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveView('suspicious')}
+                className={`rounded-2xl p-3 text-center border-2 transition cursor-pointer ${
+                  activeView === 'suspicious'
+                    ? 'bg-amber-950/90 border-[#ffd700] shadow-lg scale-[1.01]'
+                    : 'bg-amber-950/45 border-amber-500/35 hover:border-[#ffd700]/70'
+                }`}
+              >
+                <div className="text-[11px] text-amber-200 font-bold">مشکوک الرٹ</div>
+                <div className="text-2xl font-black text-[#ffd700] font-mono mt-0.5">{suspiciousCount}</div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveView('blacklist')}
+                className={`col-span-2 sm:col-span-1 rounded-2xl p-3 text-center border-2 transition cursor-pointer ${
+                  activeView === 'blacklist'
+                    ? 'bg-rose-950/90 border-rose-400 shadow-lg scale-[1.01]'
+                    : 'bg-rose-950/45 border-rose-500/35 hover:border-rose-400/70'
+                }`}
+              >
+                <div className="text-[11px] text-rose-200 font-bold">بلاک / بلیک لسٹ</div>
+                <div className="text-2xl font-black text-rose-400 font-mono mt-0.5">{blacklistCount}</div>
+              </button>
+            </div>
+
+            {/* IN-APP LIVE ALERT INBOX */}
+            {showInbox && (
+              <div className="bg-black/75 border-2 border-[#ffd700]/70 rounded-2xl p-4 space-y-3 shadow-2xl">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2">
+                  <div className="flex items-center gap-2 text-sm font-black text-[#ffd700]">
+                    <BellRing className="w-4 h-4" />
+                    <span>لائیو الرٹس ان باکس ({alerts.length})</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playNotificationChime(false);
+                        if (notifPermission === 'granted') {
+                          void triggerSystemNotification(
+                            'ٹیسٹ الرٹ - AbuHamad Admin',
+                            'لائیو الرٹ اور گھنٹی سسٹم درست کام کر رہا ہے!',
+                            'admin-test-chime'
+                          );
+                        }
+                      }}
+                      className="px-2.5 py-1 bg-emerald-800 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                    >
+                      ٹیسٹ گھنٹی
+                    </button>
+                    {alerts.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setAlerts([])}
+                        className="px-2.5 py-1 bg-rose-900 hover:bg-rose-800 text-rose-100 rounded-lg text-[11px] font-bold cursor-pointer"
+                      >
+                        سب صاف کریں
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowInbox(false)}
+                      className="p-1 text-gray-400 hover:text-white cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
 
-                <form onSubmit={handleAddCloudBlock} className="flex gap-2">
-                  <input
-                    type="text"
-                    value={newBlockKey}
-                    onChange={(e) => setNewBlockKey(e.target.value)}
-                    placeholder="موبائل نمبر (03...) یا ڈیوائس آئی ڈی"
-                    dir="ltr"
-                    className="flex-1 py-2.5 px-3 rounded-xl bg-white text-black font-bold text-xs outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={busyId === 'add-block'}
-                    className="px-4 py-2.5 bg-rose-600 hover:bg-rose-500 text-white font-black text-xs rounded-xl flex items-center gap-1 cursor-pointer shrink-0"
-                  >
-                    <Ban className="w-4 h-4" />
-                    <span>فوری بلاک</span>
-                  </button>
-                </form>
-
-                {cloudBlacklist.length === 0 ? (
-                  <div className="text-center py-6 text-xs text-emerald-400 font-bold">
-                    ✅ اس وقت ریموٹ بلیک لسٹ بالکل خالی ہے۔
+                {alerts.length === 0 ? (
+                  <div className="text-center py-6 text-xs text-gray-400 font-bold">
+                    ابھی تک کوئی نیا لائیو الرٹ موصول نہیں ہوا۔ جیسے ہی کوئی نیا کسٹمر یا آرڈر آئے گا، یہاں فوری الرٹ اور گھنٹی بجے گی۔
                   </div>
                 ) : (
-                  <div className="space-y-2">
-                    {cloudBlacklist.map((item) => (
+                  <div className="max-h-64 overflow-y-auto space-y-2">
+                    {alerts.map((al) => (
                       <div
-                        key={item.key}
-                        className="flex items-center justify-between p-3 rounded-xl bg-rose-950/40 border border-rose-500/40 text-xs"
+                        key={al.id}
+                        className={`p-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                          al.kind === 'suspicious'
+                            ? 'bg-amber-950/50 border-amber-500/60'
+                            : 'bg-emerald-950/45 border-[#00ffcc]/40'
+                        }`}
                       >
-                        <div>
-                          <div className="font-mono font-black text-rose-200" dir="ltr">{item.key}</div>
-                          <div className="text-[10px] text-gray-400">{item.updatedAtLabel}</div>
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="font-black text-[#ffd700]">{al.title}</div>
+                          <div className="text-[11px] text-gray-200">{al.body}</div>
+                          <div className="text-[10px] text-gray-400">{al.createdAtLabel}</div>
                         </div>
-                        <button
-                          type="button"
-                          disabled={busyId === `unblock-${item.key}`}
-                          onClick={() => handleRemoveCloudBlock(item.key)}
-                          className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-xl flex items-center gap-1 cursor-pointer"
-                        >
-                          <Unlock className="w-3.5 h-3.5" />
-                          <span>بحال کریں</span>
-                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {al.phone && al.couponCode && (
+                            <button
+                              type="button"
+                              onClick={() => handleSendWhatsAppOtp(al.phone!, al.couponCode!)}
+                              className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                            >
+                              واٹس ایپ کوڈ
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveView(al.targetView);
+                              setShowInbox(false);
+                            }}
+                            className="px-2.5 py-1 bg-white/15 hover:bg-white/25 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                          >
+                            فہرست دیکھیں
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -935,9 +898,23 @@ export default function AdminDashboardApp() {
               </div>
             )}
 
-            {/* TAB 3: OTP COUPON GENERATOR */}
-            {activeTab === 'generator' && (
-              <div className="bg-black/50 border border-[#ffd700]/40 rounded-2xl p-4 space-y-4">
+            {/* OTP COUPON GENERATOR PANEL (Header Toggle) */}
+            {showGenerator && (
+              <div className="bg-black/75 border-2 border-[#ffd700]/70 rounded-2xl p-4 space-y-4 shadow-2xl">
+                <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                  <div className="flex items-center gap-2 text-sm font-black text-[#ffd700]">
+                    <KeyRound className="w-4 h-4" />
+                    <span>فوری ان لاک کوپن کوڈ جنریٹر</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowGenerator(false)}
+                    className="p-1 text-gray-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
                 <form onSubmit={handleGenerateOtp} className="space-y-3">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
@@ -997,6 +974,233 @@ export default function AdminDashboardApp() {
                     </div>
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* ACTIVE KPI VIEW HEADER & SEARCH */}
+            <div className="bg-black/45 border border-white/15 rounded-2xl p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-xs sm:text-sm font-black text-[#ffd700]">
+                  {viewTitleMap[activeView]}
+                </h2>
+                <span className="text-[11px] font-mono text-gray-300">
+                  {activeView === 'blacklist'
+                    ? `${cloudBlacklist.length} بلاک اندراجات`
+                    : `${filteredCustomers.length} ریکارڈز`}
+                </span>
+              </div>
+
+              {activeView !== 'blacklist' && (
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    placeholder="نام، موبائل نمبر یا ڈیوائس آئی ڈی تلاش کریں..."
+                    className="w-full py-2.5 pr-9 pl-3 rounded-xl bg-white text-black font-bold text-xs outline-none"
+                  />
+                  <Search className="w-4 h-4 text-gray-500 absolute right-3 top-3" />
+                </div>
+              )}
+            </div>
+
+            {/* BLACKLIST MANAGEMENT VIEW (Triggered by clicking Blacklist KPI card) */}
+            {activeView === 'blacklist' && (
+              <div className="bg-black/50 border border-rose-500/40 rounded-2xl p-4 space-y-4">
+                <div className="text-xs text-gray-200 leading-relaxed bg-rose-950/40 border border-rose-500/30 p-3 rounded-xl">
+                  یہاں سے بلاک کیا گیا موبائل نمبر یا ڈیوائس آئی ڈی تمام صارفین کے موبائل ایپس (APK اور PWA) پر فوراً لاگو ہو جاتی ہے۔
+                </div>
+
+                <form onSubmit={handleAddCloudBlock} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={newBlockKey}
+                    onChange={(e) => setNewBlockKey(e.target.value)}
+                    placeholder="موبائل نمبر (03...) یا ڈیوائس آئی ڈی"
+                    dir="ltr"
+                    className="flex-1 py-2.5 px-3 rounded-xl bg-white text-black font-bold text-xs outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busyId === 'add-block'}
+                    className="px-4 py-2.5 bg-rose-600 hover:bg-rose-500 text-white font-black text-xs rounded-xl flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <Ban className="w-4 h-4" />
+                    <span>فوری بلاک</span>
+                  </button>
+                </form>
+
+                {cloudBlacklist.length === 0 ? (
+                  <div className="text-center py-6 text-xs text-emerald-400 font-bold">
+                    ✅ اس وقت ریموٹ بلیک لسٹ بالکل خالی ہے۔
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {cloudBlacklist.map((item) => (
+                      <div
+                        key={item.key}
+                        className="flex items-center justify-between p-3 rounded-xl bg-rose-950/40 border border-rose-500/40 text-xs"
+                      >
+                        <div>
+                          <div className="font-mono font-black text-rose-200" dir="ltr">{item.key}</div>
+                          <div className="text-[10px] text-gray-400">{item.updatedAtLabel}</div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busyId === `unblock-${item.key}`}
+                          onClick={() => handleRemoveCloudBlock(item.key)}
+                          className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-xl flex items-center gap-1 cursor-pointer"
+                        >
+                          <Unlock className="w-3.5 h-3.5" />
+                          <span>بحال کریں</span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* FILTERED CUSTOMERS LIST */}
+            {filteredCustomers.length === 0 ? (
+              activeView !== 'blacklist' && (
+                <div className="bg-black/40 border border-white/10 rounded-2xl p-8 text-center text-xs text-gray-400 font-bold">
+                  اس فہرست میں فی الحال کوئی کسٹمر موجود نہیں ہے۔
+                </div>
+              )
+            ) : (
+              <div className="space-y-2.5">
+                {filteredCustomers.map((user) => {
+                  const isBlockedNow = isUserInBlacklist(user);
+                  const isSuspicious = user.status === 'suspicious' || (user.attempts || 0) >= 3;
+                  const regKey = user.id || user.phone;
+                  const isBusy = busyId === regKey;
+
+                  return (
+                    <div
+                      key={regKey}
+                      className={`rounded-2xl border-2 p-3.5 space-y-2.5 shadow-lg transition ${
+                        isBlockedNow
+                          ? 'bg-rose-950/50 border-rose-500'
+                          : isSuspicious
+                          ? 'bg-amber-950/40 border-amber-500'
+                          : 'bg-black/55 border-emerald-500/35'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-black text-sm text-[#ffd700] truncate">{user.name}</span>
+                          <span className="px-2 py-0.5 rounded bg-white/10 text-gray-200 font-mono text-[10px] font-bold">
+                            {user.platform || 'WEB'}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          {isBlockedNow ? (
+                            <span className="px-2 py-0.5 rounded-lg bg-rose-600 text-white text-[10px] font-black inline-flex items-center gap-1">
+                              <Ban className="w-3 h-3" /> بلاک شدہ
+                            </span>
+                          ) : isSuspicious ? (
+                            <span className="px-2 py-0.5 rounded-lg bg-amber-500 text-black text-[10px] font-black inline-flex items-center gap-1">
+                              <AlertTriangle className="w-3 h-3" /> مشکوک ({user.attempts} غلط کوششیں)
+                            </span>
+                          ) : user.status === 'verified' ? (
+                            <span className="px-2 py-0.5 rounded-lg bg-emerald-700 text-white text-[10px] font-black inline-flex items-center gap-1">
+                              <CheckCircle2 className="w-3 h-3" /> تصدیق شدہ
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-lg bg-sky-700 text-white text-[10px] font-black inline-flex items-center gap-1">
+                              <Clock className="w-3 h-3" /> نیا (OTP انتظار)
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] bg-black/35 p-2 rounded-xl border border-white/10">
+                        <div>
+                          <span className="text-gray-400">موبائل: </span>
+                          <span className="font-mono font-bold text-white" dir="ltr">{user.phone}</span>
+                        </div>
+                        <div>
+                          <span className="text-gray-400">ڈیوائس ID: </span>
+                          <span className="font-mono font-bold text-[#00ffcc]">{user.deviceId}</span>
+                        </div>
+                        <div className="col-span-2 sm:col-span-1 text-gray-300 text-[10px] flex items-center gap-1">
+                          <Smartphone className="w-3 h-3 text-gray-400" />
+                          <span>{user.registeredAt}</span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11px] text-gray-300">OTP کوڈ:</span>
+                          <span className="font-mono font-black text-sm text-[#00ffcc] bg-black/60 px-2 py-0.5 rounded border border-[#00ffcc]/30">
+                            {user.couponCode}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(user.couponCode)}
+                            className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                            title="کوڈ کاپی کریں"
+                          >
+                            {copiedCode === user.couponCode ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleSendWhatsAppOtp(user.phone, user.couponCode, user.name)}
+                            className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[11px] font-black flex items-center gap-1 cursor-pointer"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5 fill-current" />
+                            <span>واٹس ایپ کوڈ</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleToggleBlock(user)}
+                            className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black flex items-center gap-1 cursor-pointer ${
+                              isBlockedNow
+                                ? 'bg-sky-600 hover:bg-sky-500 text-white'
+                                : 'bg-rose-600 hover:bg-rose-500 text-white'
+                            }`}
+                          >
+                            {isBlockedNow ? <Unlock className="w-3.5 h-3.5" /> : <Ban className="w-3.5 h-3.5" />}
+                            <span>{isBlockedNow ? 'بحال کریں' : 'فوری بلاک'}</span>
+                          </button>
+
+                          {user.id && (
+                            confirmDeleteId === user.id ? (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleDeleteReg(user.id!)}
+                                className="px-2 py-1.5 bg-rose-700 text-white rounded-xl text-[10px] font-black cursor-pointer"
+                              >
+                                پکا حذف؟
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(user.id!)}
+                                className="p-1.5 bg-white/10 hover:bg-rose-900 text-gray-300 hover:text-white rounded-xl cursor-pointer"
+                                title="حذف کریں"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

@@ -43,15 +43,6 @@ export const CHAK_CONFIGS: ChakConfig[] = [
   }
 ];
 
-// Admin secret passcodes: Strictly ONLY QUDRAT786 (or قدرت 786)
-// NO phone numbers or other codes allowed!
-const ONLY_ADMIN_PASSCODES = [
-  "QUDRAT786",
-  "QUDRAT 786",
-  "قدرت786",
-  "قدرت 786"
-];
-
 export const BASE_OFFSET = 5050;
 
 export const DEFAULT_SHOP_PROFILE: ShopProfile = {
@@ -263,23 +254,8 @@ export function calculateExpectedOtp(phone: string, deviceId: string): string {
 
 export function verifyCouponCode(code: string, phone: string, deviceId: string): boolean {
   const cleanCode = code.trim().toUpperCase();
-  // Allow Admin code or exact generated coupon code
-  if (ONLY_ADMIN_PASSCODES.map(c => c.toUpperCase()).includes(cleanCode)) return true;
   const expected = calculateExpectedOtp(phone, deviceId);
   return cleanCode === expected;
-}
-
-/**
- * Secret Admin Password Checker
- * ONLY QUDRAT786 (or قدرت 786) is accepted. Phone numbers are strictly rejected.
- */
-export function verifyAdminPassword(pass: string): boolean {
-  const clean = pass.trim().toUpperCase();
-  const cleanNoSpaces = clean.replace(/\s+/g, '');
-  return ONLY_ADMIN_PASSCODES.some(c => {
-    const codeClean = c.toUpperCase();
-    return clean === codeClean || cleanNoSpaces === codeClean.replace(/\s+/g, '');
-  });
 }
 
 export function formatUrduNumber(num: number | string, decimals = 2): string {

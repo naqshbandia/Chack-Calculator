@@ -24,17 +24,10 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isBootstrappedAdmin() {
-      return isSignedIn()
+    function isAdmin() {
+      return request.auth != null
         && request.auth.token.email_verified == true
         && request.auth.token.email == 'mirakhel2023@gmail.com';
-    }
-
-    function isAdmin() {
-      return isBootstrappedAdmin()
-        || (isSignedIn()
-            && request.auth.token.email_verified == true
-            && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
     }
 
     // ==================== VALIDATION BLUEPRINTS ====================
@@ -63,6 +56,41 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidOrderOrDonation(data, docId) {
+      return data.keys().hasAll(['id', 'customerName', 'phone', 'amount', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'customerName', 'phone', 'amount', 'details', 'status', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == docId && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100
+        && data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 25
+        && (data.amount is int || data.amount is float) && data.amount >= 0 && data.amount <= 1000000000
+        && (!('details' in data) || (data.details is string && data.details.size() <= 500))
+        && data.status in ['pending', 'verified', 'cancelled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDeviceRecord(data, deviceId) {
+      return data.keys().hasAll(['deviceId', 'platform', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['deviceId', 'platform', 'phone', 'status', 'createdAt', 'updatedAt'])
+        && data.deviceId is string && data.deviceId == deviceId && data.deviceId.size() >= 2 && data.deviceId.size() <= 64 && data.deviceId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.platform in ['APK', 'PWA', 'WEB']
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 25))
+        && data.status in ['active', 'verified', 'blocked']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFeedback(data, feedbackId) {
+      return data.keys().hasAll(['id', 'name', 'message', 'status', 'createdAt'])
+        && data.keys().hasOnly(['id', 'name', 'phone', 'message', 'status', 'createdAt'])
+        && data.id is string && data.id == feedbackId && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 25))
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 1000
+        && data.status in ['new', 'reviewed', 'archived']
+        && data.createdAt is timestamp;
+    }
+
     function isValidBlacklistEntry(data, entryId) {
       return data.keys().hasAll(['key', 'blocked', 'updatedAt'])
         && data.keys().hasOnly(['key', 'blocked', 'updatedAt'])
@@ -73,7 +101,7 @@ service cloud.firestore {
 
     // ==================== COLLECTION RULES ====================
 
-    // 1. Admin profiles (strictly admin & self-owner read)
+    // 1. Admin profiles (strictly verified admin mirakhel2023@gmail.com)
     match /admins/{adminUid} {
       allow get: if isValidId(adminUid) && isSignedIn() && (request.auth.uid == adminUid || isAdmin());
       allow list: if isAdmin();
@@ -89,7 +117,7 @@ service cloud.firestore {
       allow delete: if isValidId(adminUid) && isAdmin();
     }
 
-    // 2. Customer registrations (Admin has full visibility & control; customer app submits pending & updates own non-blocked status)
+    // 2. Customer registrations (Admin-only get/list/verify/block/delete; public create pending or update own non-blocked status)
     match /registrations/{registrationId} {
       allow get: if isValidId(registrationId) && isAdmin();
       allow list: if isAdmin();
@@ -123,7 +151,77 @@ service cloud.firestore {
       allow delete: if isValidId(registrationId) && isAdmin();
     }
 
-    // 3. Remote blacklist (Zero-PII key flags: single-doc get allowed for block check, list/write strictly Admin-only)
+    // 3. Orders (Public create pending only; Admin-only get, list, verify, delete)
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(orderId)
+        && isValidOrderOrDonation(incoming(), orderId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isAdmin() || incoming().status == 'pending');
+      allow update: if isValidId(orderId)
+        && isAdmin()
+        && isValidOrderOrDonation(incoming(), orderId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    // 4. Donations (Public create pending only; Admin-only get, list, verify, delete)
+    match /donations/{donationId} {
+      allow get: if isValidId(donationId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(donationId)
+        && isValidOrderOrDonation(incoming(), donationId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isAdmin() || incoming().status == 'pending');
+      allow update: if isValidId(donationId)
+        && isAdmin()
+        && isValidOrderOrDonation(incoming(), donationId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(donationId) && isAdmin();
+    }
+
+    // 5. Devices (Public create active only; Admin-only get, list, update, delete)
+    match /devices/{deviceId} {
+      allow get: if isValidId(deviceId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(deviceId)
+        && isValidDeviceRecord(incoming(), deviceId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isAdmin() || incoming().status == 'active');
+      allow update: if isValidId(deviceId)
+        && isAdmin()
+        && isValidDeviceRecord(incoming(), deviceId)
+        && incoming().deviceId == existing().deviceId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(deviceId) && isAdmin();
+    }
+
+    // 6. Feedback (Public create new only; Admin-only get, list, review, delete)
+    match /feedback/{feedbackId} {
+      allow get: if isValidId(feedbackId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(feedbackId)
+        && isValidFeedback(incoming(), feedbackId)
+        && incoming().createdAt == request.time
+        && (isAdmin() || incoming().status == 'new');
+      allow update: if isValidId(feedbackId)
+        && isAdmin()
+        && isValidFeedback(incoming(), feedbackId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(feedbackId) && isAdmin();
+    }
+
+    // 7. Remote blacklist (Zero-PII key flags: single-doc get allowed for device check, list/write strictly Admin-only)
     match /blacklist/{entryId} {
       allow get: if isValidId(entryId);
       allow list: if isAdmin();
