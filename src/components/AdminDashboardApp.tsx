@@ -62,7 +62,7 @@ export default function AdminDashboardApp() {
   const [authError, setAuthError] = useState('');
   const [authNotice, setAuthNotice] = useState('');
   const [isSigningIn, setIsSigningIn] = useState(false);
-  const [loginMethod, setLoginMethod] = useState<'gmailLink' | 'password'>('gmailLink');
+  const [loginMethod, setLoginMethod] = useState<'password' | 'gmailLink'>('password');
   const [linkRequested, setLinkRequested] = useState(false);
   const [emailPassword, setEmailPassword] = useState('');
   const [pastedGmailLink, setPastedGmailLink] = useState('');
@@ -194,19 +194,12 @@ export default function AdminDashboardApp() {
     setAuthNotice('');
     setIsSigningIn(true);
     try {
-      try {
-        await sendAdminGmailMagicLink();
-        setLinkRequested(true);
-        setAuthNotice(
-          `✅ ${ADMIN_EMAIL} پر تصدیقی لنک بھیج دیا گیا ہے! Gmail کھول کر لنک کاپی کریں اور نیچے پیسٹ کر کے ایپ کھولیں۔`
-        );
-      } catch {
-        await sendAdminPasswordSetupEmail();
-        setLinkRequested(true);
-        setAuthNotice(
-          `✅ ${ADMIN_EMAIL} پر تصدیقی لنک بھیج دیا گیا ہے! Gmail سے لنک کاپی کر کے نیچے پیسٹ کریں اور اپنا 6+ ہندسوں کا کوڈ لکھ کر کھولیں۔`
-        );
-      }
+      await sendAdminPasswordSetupEmail();
+      setLinkRequested(true);
+      setAuthNotice(
+        `✅ ${ADMIN_EMAIL} پر لنک بھیج دیا گیا ہے!\n` +
+        'اب اپنی Gmail کھولیں، نیلے لنک پر کلک کر کے کوئی بھی 6 ہندسوں کا پاس ورڈ Save کریں، اور پھر اوپر سفید باکس میں وہی پاس ورڈ لکھ کر ایڈمن پینل کھول لیں۔'
+      );
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'ای میل بھیجنے میں مسئلہ۔');
     } finally {
@@ -535,7 +528,53 @@ export default function AdminDashboardApp() {
                   </button>
                 )}
 
-                {loginMethod === 'gmailLink' ? (
+                {loginMethod === 'password' ? (
+                  <form
+                    onSubmit={handleEmailSignIn}
+                    className="space-y-3 bg-black/40 border border-white/15 rounded-2xl p-3.5 text-right"
+                  >
+                    <input
+                      type="password"
+                      value={emailPassword}
+                      onChange={(e) => setEmailPassword(e.target.value)}
+                      placeholder="اپنا 6+ ہندسوں کا کوڈ / پاس ورڈ لکھیں"
+                      dir="ltr"
+                      className="w-full py-3 px-3 rounded-xl bg-white text-black font-black text-sm text-center border-2 border-[#ffd700] outline-none"
+                      required
+                    />
+                    <button
+                      type="submit"
+                      disabled={isSigningIn}
+                      className="w-full py-3 bg-gradient-to-r from-[#ffd700] to-[#b8860b] text-black font-black text-sm rounded-xl cursor-pointer shadow-lg"
+                    >
+                      {isSigningIn ? 'کھل رہا ہے...' : 'ایڈمن پینل کھولیں'}
+                    </button>
+
+                    <div className="pt-2.5 border-t border-white/10 space-y-2 text-center">
+                      <p className="text-[11px] text-emerald-300 font-bold leading-relaxed">
+                        پہلی بار پاس ورڈ سیٹ کرنے کے لیے نیچے بٹن دبائیں، پھر Gmail میں آئے لنک پر کلک کر کے کوئی بھی 6 ہندسوں کا کوڈ Save کریں:
+                      </p>
+                      <button
+                        type="button"
+                        onClick={handleSendGmailAuthLink}
+                        disabled={isSigningIn}
+                        className="w-full py-2.5 bg-emerald-900/80 hover:bg-emerald-800 border border-[#00ffcc]/50 text-[#00ffcc] font-black text-xs rounded-xl cursor-pointer"
+                      >
+                        {linkRequested ? 'دوبارہ جی میل پر پاس ورڈ لنک بھیجیں' : 'جی میل پر پاس ورڈ سیٹ لنک بھیجیں'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLoginMethod('gmailLink');
+                          setAuthError('');
+                        }}
+                        className="w-full text-[11px] text-gray-300 underline font-bold pt-1 cursor-pointer"
+                      >
+                        یا Gmail لنک یہاں پیسٹ کر کے سیٹ کریں
+                      </button>
+                    </div>
+                  </form>
+                ) : (
                   <div className="space-y-2.5 bg-black/40 border border-white/15 rounded-2xl p-3.5 text-right">
                     <button
                       type="button"
@@ -552,20 +591,20 @@ export default function AdminDashboardApp() {
 
                     <div className="space-y-2 pt-2 border-t border-white/10">
                       <input
-                        type="text"
-                        value={pastedGmailLink}
-                        onChange={(e) => setPastedGmailLink(e.target.value)}
-                        placeholder="Gmail سے کاپی کیا ہوا لنک / کوڈ یہاں پیسٹ کریں"
-                        dir="ltr"
-                        className="w-full py-2.5 px-3 rounded-xl bg-white text-black font-mono text-xs text-center border-2 border-[#00ffcc] outline-none"
-                      />
-                      <input
                         type="password"
                         value={emailPassword}
                         onChange={(e) => setEmailPassword(e.target.value)}
-                        placeholder="اپنا 6+ ہندسوں کا نیا کوڈ لکھیں (پہلی بار)"
+                        placeholder="پہلے اپنا 6+ ہندسوں کا نیا کوڈ یہاں لکھیں"
                         dir="ltr"
-                        className="w-full py-2 px-3 rounded-xl bg-black/70 border border-white/25 text-white placeholder-gray-400 font-bold text-xs text-center outline-none"
+                        className="w-full py-2.5 px-3 rounded-xl bg-white text-black font-bold text-xs text-center border-2 border-[#ffd700] outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={pastedGmailLink}
+                        onChange={(e) => setPastedGmailLink(e.target.value)}
+                        placeholder="Gmail سے کاپی کیا ہوا لنک یہاں پیسٹ کریں"
+                        dir="ltr"
+                        className="w-full py-2.5 px-3 rounded-xl bg-white text-black font-mono text-xs text-center border-2 border-[#00ffcc] outline-none"
                       />
                       <button
                         type="button"
@@ -585,41 +624,9 @@ export default function AdminDashboardApp() {
                       }}
                       className="w-full text-[11px] text-[#ffd700] underline font-bold text-center pt-1 cursor-pointer"
                     >
-                      پہلے سے کوڈ / پاس ورڈ سیٹ ہے؟ یہاں کلک کر کے ڈائریکٹ کھولیں
+                      واپس کوڈ / پاس ورڈ لاگ ان پر جائیں
                     </button>
                   </div>
-                ) : (
-                  <form
-                    onSubmit={handleEmailSignIn}
-                    className="space-y-2.5 bg-black/40 border border-white/15 rounded-2xl p-3.5 text-right"
-                  >
-                    <input
-                      type="password"
-                      value={emailPassword}
-                      onChange={(e) => setEmailPassword(e.target.value)}
-                      placeholder="اپنا 6+ ہندسوں کا کوڈ / پاس ورڈ لکھیں"
-                      dir="ltr"
-                      className="w-full py-2.5 px-3 rounded-xl bg-white text-black font-bold text-xs text-center border-2 border-[#ffd700] outline-none"
-                      required
-                    />
-                    <button
-                      type="submit"
-                      disabled={isSigningIn}
-                      className="w-full py-3 bg-gradient-to-r from-[#ffd700] to-[#b8860b] text-black font-black text-xs rounded-xl cursor-pointer shadow"
-                    >
-                      {isSigningIn ? 'کھل رہا ہے...' : 'ایڈمن پینل کھولیں'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setLoginMethod('gmailLink');
-                        setAuthError('');
-                      }}
-                      className="w-full text-[11px] text-[#00ffcc] underline font-bold text-center pt-1 cursor-pointer"
-                    >
-                      واپس جی میل لنک کے ذریعے کھولیں
-                    </button>
-                  </form>
                 )}
               </div>
             )}

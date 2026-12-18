@@ -374,60 +374,101 @@ export async function completeAdminLoginFromGmailPaste(
 ): Promise<User> {
   const raw = pastedInput.trim();
   if (!raw) {
-    throw new Error('براہ کرم Gmail سے کاپی کیا ہوا لنک یا کوڈ یہاں پیسٹ کریں۔');
+    throw new Error('براہ کرم Gmail سے کاپی کیا ہوا لنک یہاں پیسٹ کریں۔');
   }
 
-  // Case 1: Firebase Passwordless Sign-In Email Link
-  if (isSignInWithEmailLink(auth, raw)) {
-    const cred = await signInWithEmailLink(auth, ADMIN_EMAIL, raw);
-    if (isAuthorizedAdminUser(cred.user)) {
-      await ensureAdminProfileDoc(cred.user);
-    }
-    return cred.user;
+  // Extract first URL from pasted multiline email text and unwrap Google/Gmail redirect wrappers
+  let candidateUrl = raw;
+  const urlMatch = raw.match(/https?:\/\/[^\s"'<>]+/i);
+  if (urlMatch) {
+    candidateUrl = urlMatch[0];
   }
-
-  // Case 2: Password Reset Link (or raw oobCode) copied from Gmail
-  let oobCode = '';
-  let mode = '';
   try {
-    if (raw.startsWith('http://') || raw.startsWith('https://')) {
-      const parsed = new URL(raw);
-      oobCode = parsed.searchParams.get('oobCode') || '';
-      mode = parsed.searchParams.get('mode') || '';
-    } else if (raw.includes('oobCode=')) {
-      const match = raw.match(/oobCode=([^&\s]+)/);
-      oobCode = match ? decodeURIComponent(match[1]) : '';
-    } else if (raw.length >= 20 && !raw.includes(' ')) {
-      oobCode = raw;
+    const parsedOuter = new URL(candidateUrl);
+    const nestedQ = parsedOuter.searchParams.get('q') || parsedOuter.searchParams.get('url');
+    if (nestedQ && nestedQ.startsWith('http')) {
+      candidateUrl = nestedQ;
     }
   } catch {
-    // ignore URL parse error
+    // ignore
   }
 
-  if (!oobCode) {
-    throw new Error('پیسٹ کیا گیا لنک درست نہیں ہے۔ Gmail سے پورا نیلا لنک کاپی کر کے یہاں پیسٹ کریں۔');
-  }
+  try {
+    // Case 1: Firebase Passwordless Sign-In Email Link
+    if (isSignInWithEmailLink(auth, candidateUrl)) {
+      const cred = await signInWithEmailLink(auth, ADMIN_EMAIL, candidateUrl);
+      if (isAuthorizedAdminUser(cred.user)) {
+        await ensureAdminProfileDoc(cred.user);
+      }
+      return cred.user;
+    }
 
-  if (mode === 'signIn') {
-    const fakeFullUrl = raw.startsWith('http') ? raw : `https://localhost/__/auth/action?mode=signIn&oobCode=${encodeURIComponent(oobCode)}`;
-    const cred = await signInWithEmailLink(auth, ADMIN_EMAIL, fakeFullUrl);
+    // Case 2: Extract mode and oobCode from Password Reset or Sign-In link
+    let oobCode = '';
+    let mode = '';
+    try {
+      const parsed = new URL(candidateUrl);
+      oobCode = parsed.searchParams.get('oobCode') || '';
+      mode = parsed.searchParams.get('mode') || '';
+    } catch {
+      // ignore
+    }
+
+    if (!oobCode) {
+      const decoded = (() => {
+        try {
+          return decodeURIComponent(candidateUrl);
+        } catch {
+          return candidateUrl;
+        }
+      })();
+      const codeMatch = decoded.match(/oobCode=([a-zA-Z0-9_-]+)/);
+      const modeMatch = decoded.match(/mode=([a-zA-Z]+)/);
+      if (codeMatch) oobCode = codeMatch[1];
+      else if (raw.length >= 24 && !raw.includes(' ') && !raw.includes('http')) oobCode = raw;
+      if (modeMatch) mode = modeMatch[1];
+    }
+
+    if (!oobCode) {
+      throw new Error(
+        'لنک درست نہیں ملا۔ سب سے آسان طریقہ: Gmail میں آئے ہوئے نیلے لنک پر انگلی سے کلک کریں، کھلنے والے صفحے پر نیا پاس ورڈ سیٹ کریں، اور پھر وہی پاس ورڈ ایپ میں لکھ کر لاگ ان کر لیں۔'
+      );
+    }
+
+    if (mode === 'signIn') {
+      const fullSignInUrl = `https://localhost/__/auth/action?mode=signIn&oobCode=${encodeURIComponent(oobCode)}`;
+      const cred = await signInWithEmailLink(auth, ADMIN_EMAIL, fullSignInUrl);
+      if (isAuthorizedAdminUser(cred.user)) {
+        await ensureAdminProfileDoc(cred.user);
+      }
+      return cred.user;
+    }
+
+    const chosenPass = (newPasswordForReset || '').trim();
+    if (chosenPass.length < 6) {
+      throw new Error(
+        'اوپر سفید باکس میں اپنی مرضی کا 6+ ہندسوں کا نیا پاس ورڈ (مثلاً 786786) لکھیں، پھر یہ بٹن دبائیں۔'
+      );
+    }
+
+    await confirmPasswordReset(auth, oobCode, chosenPass);
+    const cred = await signInWithEmailAndPassword(auth, ADMIN_EMAIL, chosenPass);
     if (isAuthorizedAdminUser(cred.user)) {
       await ensureAdminProfileDoc(cred.user);
     }
     return cred.user;
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/expired-action-code' || code === 'auth/invalid-action-code') {
+      throw new Error(
+        'یہ لنک پرانا یا پہلے استعمال ہو چکا ہے۔ دوبارہ "جی میل پر لنک بھیجیں" دبا کر تازہ لنک منگوائیں (یا لنک پر کلک کر کے پاس ورڈ سیٹ کریں)۔'
+      );
+    }
+    if (code === 'auth/weak-password') {
+      throw new Error('پاس ورڈ کم از کم 6 حروف یا ہندسوں کا رکھیں۔');
+    }
+    throw new Error(err instanceof Error ? err.message : 'تصدیق میں مسئلہ۔');
   }
-
-  const chosenPass = (newPasswordForReset || '').trim();
-  if (chosenPass.length < 6) {
-    throw new Error('لنک کے ساتھ اپنا نیا 6 ہندسوں کا پاس ورڈ/کوڈ بھی اوپر والے باکس میں لکھیں تاکہ وہ سیٹ ہو سکے۔');
-  }
-
-  await confirmPasswordReset(auth, oobCode, chosenPass);
-  const cred = await signInWithEmailAndPassword(auth, ADMIN_EMAIL, chosenPass);
-  if (isAuthorizedAdminUser(cred.user)) {
-    await ensureAdminProfileDoc(cred.user);
-  }
-  return cred.user;
 }
 
 export async function resendAdminVerificationEmail(): Promise<void> {
