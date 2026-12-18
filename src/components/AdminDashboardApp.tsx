@@ -27,11 +27,13 @@ import {
   adminSetBlacklistKey,
   adminToggleUserAccess,
   CloudBlacklistRecord,
+  completeAdminLoginFromGmailPaste,
   detectRuntimePlatform,
   isAdminEmailPendingVerification,
   isAuthorizedAdminUser,
   reloadCurrentAdminUser,
   resendAdminVerificationEmail,
+  sendAdminGmailMagicLink,
   sendAdminPasswordSetupEmail,
   signInAdminWithEmail,
   signInAdminWithGoogle,
@@ -60,7 +62,7 @@ export default function AdminDashboardApp() {
   const [authReady, setAuthReady] = useState(false);
   const [pinVerified, setPinVerified] = useState<boolean>(() => {
     try {
-      return sessionStorage.getItem('ah_admin_pin_ok') === '1';
+      return localStorage.getItem('ah_admin_pin_ok') === '1';
     } catch {
       return false;
     }
@@ -70,7 +72,7 @@ export default function AdminDashboardApp() {
   const [authNotice, setAuthNotice] = useState('');
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [emailPassword, setEmailPassword] = useState('');
-  const [isCreateAccountMode, setIsCreateAccountMode] = useState(false);
+  const [pastedGmailLink, setPastedGmailLink] = useState('');
   const isNativeApk = detectRuntimePlatform() === 'APK';
 
   const [activeTab, setActiveTab] = useState<AdminTab>('customers');
@@ -103,6 +105,26 @@ export default function AdminDashboardApp() {
       setFirebaseUser(u);
       setAuthReady(true);
     });
+
+    // If opened directly from a Firebase Email Sign-In Link in browser/PWA
+    if (typeof window !== 'undefined' && window.location.href.includes('oobCode=')) {
+      completeAdminLoginFromGmailPaste(window.location.href)
+        .then((u) => {
+          setFirebaseUser(u);
+          setPinVerified(true);
+          try {
+            localStorage.setItem('ah_admin_pin_ok', '1');
+          } catch {
+            // ignore
+          }
+          window.history.replaceState({}, '', window.location.pathname);
+          showToastMsg('✅ جی میل لنک سے کامیابی سے لاگ ان ہو گیا!');
+        })
+        .catch(() => {
+          // If resetPassword link opened directly, ignore and let user paste/use UI
+        });
+    }
+
     return unsub;
   }, []);
 
@@ -151,7 +173,7 @@ export default function AdminDashboardApp() {
     if (verifyAdminPassword(pinInput)) {
       setPinVerified(true);
       try {
-        sessionStorage.setItem('ah_admin_pin_ok', '1');
+        localStorage.setItem('ah_admin_pin_ok', '1');
       } catch {
         // ignore
       }
@@ -180,10 +202,10 @@ export default function AdminDashboardApp() {
     setAuthNotice('');
     setIsSigningIn(true);
     try {
-      const user = await signInAdminWithEmail(emailPassword, isCreateAccountMode);
+      const user = await signInAdminWithEmail(emailPassword);
       setFirebaseUser(user);
       if (isAuthorizedAdminUser(user)) {
-        showToastMsg('✅ ایڈمن کلاؤڈ پورٹل کامیابی سے لاگ ان ہو گیا!');
+        showToastMsg('✅ اب آپ مستقل طور پر لاگ ان ہو چکے ہیں — دوبارہ کوڈ نہیں مانگے گا!');
       } else if (isAdminEmailPendingVerification(user)) {
         setAuthNotice('تصدیقی ای میل بھیج دی گئی ہے۔ اپنی Gmail کھول کر لنک پر کلک کریں اور نیچے "تصدیق چیک کریں" دبائیں۔');
       }
@@ -194,17 +216,42 @@ export default function AdminDashboardApp() {
     }
   };
 
-  const handleSendPasswordSetup = async () => {
+  const handleSendGmailAuthLink = async () => {
     setAuthError('');
     setAuthNotice('');
     setIsSigningIn(true);
     try {
-      await sendAdminPasswordSetupEmail();
-      setAuthNotice(
-        `✅ ${ADMIN_EMAIL} پر پاس ورڈ سیٹ / ری سیٹ لنک بھیج دیا گیا ہے! Gmail سے نیا پاس ورڈ سیٹ کر کے یہاں لاگ ان کریں۔`
-      );
+      try {
+        await sendAdminGmailMagicLink();
+        setAuthNotice(
+          `✅ ${ADMIN_EMAIL} پر ڈائریکٹ لاگ ان لنک بھیج دیا گیا ہے! اپنی Gmail کھول کر لنک کاپی کریں اور نیچے پیسٹ کر کے کھولیں۔`
+        );
+      } catch {
+        await sendAdminPasswordSetupEmail();
+        setAuthNotice(
+          `✅ ${ADMIN_EMAIL} پر جی میل لنک بھیج دیا گیا ہے! Gmail سے نیلا لنک کاپی کر کے نیچے والے باکس میں پیسٹ کریں (اور اپنا کوئی بھی 6+ ہندسوں کا پاس ورڈ لکھ کر کھولیں)۔`
+        );
+      }
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'ای میل بھیجنے میں مسئلہ۔');
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handlePasteGmailLogin = async () => {
+    setAuthError('');
+    setAuthNotice('');
+    setIsSigningIn(true);
+    try {
+      const user = await completeAdminLoginFromGmailPaste(pastedGmailLink, emailPassword);
+      setFirebaseUser(user);
+      setPastedGmailLink('');
+      if (isAuthorizedAdminUser(user)) {
+        showToastMsg('✅ جی میل تصدیق مکمل! اب ایپ مستقل لاگ ان رہے گی۔');
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'لنک سے لاگ ان میں خرابی۔');
     } finally {
       setIsSigningIn(false);
     }
@@ -248,7 +295,7 @@ export default function AdminDashboardApp() {
     setPinVerified(false);
     setPinInput('');
     try {
-      sessionStorage.removeItem('ah_admin_pin_ok');
+      localStorage.removeItem('ah_admin_pin_ok');
     } catch {
       // ignore
     }
@@ -532,12 +579,12 @@ export default function AdminDashboardApp() {
 
                 <form
                   onSubmit={handleEmailSignIn}
-                  className="space-y-2.5 bg-black/40 border border-white/15 rounded-2xl p-3.5 text-right"
+                  className="space-y-3 bg-black/40 border border-white/15 rounded-2xl p-3.5 text-right"
                 >
-                  <div className="text-[11px] text-[#ffd700] font-black text-center">
+                  <div className="text-[11px] text-[#ffd700] font-black text-center leading-relaxed">
                     {isNativeApk
-                      ? 'اینڈرائڈ APK ایڈمن لاگ ان (ای میل و پاس ورڈ)'
-                      : 'یا ای میل اور پاس ورڈ سے لاگ ان کریں (APK کے لیے)'}
+                      ? 'صرف ایک بار تصدیق کریں — اس کے بعد دوبارہ کوڈ نہیں مانگے گا'
+                      : 'یا ای میل اور اپنا کوڈ / پاس ورڈ استعمال کریں (APK کے لیے)'}
                   </div>
                   <input
                     type="email"
@@ -550,7 +597,7 @@ export default function AdminDashboardApp() {
                     type="password"
                     value={emailPassword}
                     onChange={(e) => setEmailPassword(e.target.value)}
-                    placeholder="اپنا ایڈمن ای میل پاس ورڈ لکھیں"
+                    placeholder="اپنا 6+ ہندسوں کا کوڈ / پاس ورڈ لکھیں"
                     dir="ltr"
                     className="w-full py-2.5 px-3 rounded-xl bg-white text-black font-bold text-xs text-center border border-[#ffd700] outline-none"
                     required
@@ -560,28 +607,37 @@ export default function AdminDashboardApp() {
                     disabled={isSigningIn}
                     className="w-full py-2.5 bg-gradient-to-r from-[#ffd700] to-[#b8860b] text-black font-black text-xs rounded-xl cursor-pointer shadow"
                   >
-                    {isSigningIn
-                      ? 'لاگ ان ہو رہا ہے...'
-                      : isCreateAccountMode
-                        ? 'نیا اکاؤنٹ بنائیں اور لاگ ان کریں'
-                        : 'ای میل پاس ورڈ سے سائن ان کریں'}
+                    {isSigningIn ? 'لاگ ان ہو رہا ہے...' : 'لاگ ان کریں اور ایپ کھولیں'}
                   </button>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
+                  {/* Gmail Link / Code Copy-Paste Flow */}
+                  <div className="pt-2 border-t border-white/10 space-y-2">
+                    <div className="text-[11px] text-[#00ffcc] font-bold text-center">
+                      اگر پاس ورڈ یاد نہیں تو جی میل سے لنک منگوا کر پیسٹ کریں:
+                    </div>
                     <button
                       type="button"
-                      onClick={handleSendPasswordSetup}
+                      onClick={handleSendGmailAuthLink}
                       disabled={isSigningIn}
-                      className="text-[#00ffcc] underline font-bold cursor-pointer"
+                      className="w-full py-2 bg-emerald-900/70 hover:bg-emerald-800 border border-[#00ffcc]/50 text-[#00ffcc] font-black text-xs rounded-xl cursor-pointer"
                     >
-                      پاس ورڈ سیٹ / ری سیٹ لنک بھیجیں
+                      1. جی میل پر لاگ ان / سیٹ اپ لنک بھیجیں
                     </button>
+                    <input
+                      type="text"
+                      value={pastedGmailLink}
+                      onChange={(e) => setPastedGmailLink(e.target.value)}
+                      placeholder="Gmail سے کاپی کیا ہوا لنک یہاں پیسٹ کریں"
+                      dir="ltr"
+                      className="w-full py-2 px-3 rounded-xl bg-black/70 border border-emerald-500/40 text-white placeholder-gray-400 font-mono text-[11px] text-center outline-none"
+                    />
                     <button
                       type="button"
-                      onClick={() => setIsCreateAccountMode((v) => !v)}
-                      className="text-gray-300 underline font-bold cursor-pointer"
+                      onClick={handlePasteGmailLogin}
+                      disabled={isSigningIn || !pastedGmailLink.trim()}
+                      className="w-full py-2 bg-[#00ffcc] disabled:opacity-40 text-black font-black text-xs rounded-xl cursor-pointer shadow"
                     >
-                      {isCreateAccountMode ? 'پہلے سے پاس ورڈ ہے' : 'پہلی بار اکاؤنٹ بنائیں'}
+                      2. پیسٹ کیے گئے جی میل لنک سے ایپ کھولیں
                     </button>
                   </div>
                 </form>

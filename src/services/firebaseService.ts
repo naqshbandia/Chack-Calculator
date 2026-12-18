@@ -14,10 +14,14 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import {
+  confirmPasswordReset,
   createUserWithEmailAndPassword,
+  isSignInWithEmailLink,
   sendEmailVerification,
   sendPasswordResetEmail,
+  sendSignInLinkToEmail,
   signInWithEmailAndPassword,
+  signInWithEmailLink,
   signInWithPopup,
   signOut,
   User,
@@ -277,21 +281,15 @@ export async function signInAdminWithGoogle(): Promise<User> {
   return user;
 }
 
-export async function signInAdminWithEmail(password: string, createIfNew = false): Promise<User> {
+export async function signInAdminWithEmail(password: string): Promise<User> {
   const trimmedPass = password.trim();
   if (trimmedPass.length < 6) {
-    throw new Error('پاس ورڈ کم از کم 6 حروف یا ہندسوں کا ہونا ضروری ہے۔');
+    throw new Error('اپنا کوڈ / پاس ورڈ کم از کم 6 حروف یا ہندسوں کا لکھیں۔');
   }
 
   try {
-    const cred = createIfNew
-      ? await createUserWithEmailAndPassword(auth, ADMIN_EMAIL, trimmedPass)
-      : await signInWithEmailAndPassword(auth, ADMIN_EMAIL, trimmedPass);
-
+    const cred = await signInWithEmailAndPassword(auth, ADMIN_EMAIL, trimmedPass);
     const user = cred.user;
-    if (createIfNew && !user.emailVerified) {
-      await sendEmailVerification(user).catch(() => {});
-    }
     if (isAuthorizedAdminUser(user)) {
       await ensureAdminProfileDoc(user);
     }
@@ -300,21 +298,33 @@ export async function signInAdminWithEmail(password: string, createIfNew = false
     const code = (err as { code?: string })?.code || '';
     if (code === 'auth/operation-not-allowed') {
       throw new Error(
-        'ای میل/پاس ورڈ لاگ ان ابھی Firebase Console میں آن نہیں ہے۔ Firebase Console → Authentication → Sign-in method میں جا کر Email/Password کو Enable کر دیں۔'
+        'ای میل لاگ ان ابھی Firebase Console میں آن نہیں ہے۔ Firebase Console → Authentication → Sign-in method میں جا کر Email/Password کو Enable کر دیں۔'
       );
     }
-    if (code === 'auth/email-already-in-use') {
-      throw new Error(
-        'یہ ای میل پہلے سے گوگل کے ساتھ رجسٹرڈ ہے۔ نیچے "پاس ورڈ سیٹ لنک ای میل پر بھیجیں" بٹن دبا کر نیا پاس ورڈ سیٹ کریں اور پھر سائن ان کریں۔'
-      );
+    if (code === 'auth/user-not-found') {
+      try {
+        const created = await createUserWithEmailAndPassword(auth, ADMIN_EMAIL, trimmedPass);
+        if (!created.user.emailVerified) {
+          await sendEmailVerification(created.user).catch(() => {});
+        }
+        return created.user;
+      } catch (createErr: unknown) {
+        const cCode = (createErr as { code?: string })?.code || '';
+        if (cCode === 'auth/email-already-in-use') {
+          throw new Error(
+            'یہ جی میل پہلے سے موجود ہے۔ نیچے "جی میل پر پاس ورڈ/لنک بھیجیں" بٹن دبائیں، Gmail سے لنک کاپی کر کے یہاں پیسٹ کریں یا پاس ورڈ سیٹ کریں۔'
+          );
+        }
+        throw new Error(createErr instanceof Error ? createErr.message : 'اکاؤنٹ بنانے میں مسئلہ۔');
+      }
     }
-    if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+    if (code === 'auth/invalid-credential' || code === 'auth/wrong-password') {
       throw new Error(
-        'ای میل پاس ورڈ غلط ہے یا ابھی سیٹ نہیں ہوا۔ پہلی بار استعمال کے لیے نیچے "پاس ورڈ سیٹ لنک بھیجیں" بٹن دبائیں۔'
+        'کوڈ / پاس ورڈ غلط ہے یا ابھی سیٹ نہیں ہوا۔ نیچے "جی میل پر لنک بھیجیں" دبائیں، اور Gmail سے ملنے والا لنک کاپی کر کے پیسٹ کر دیں۔'
       );
     }
     if (code === 'auth/too-many-requests') {
-      throw new Error('زیادہ کوششوں کی وجہ سے عارضی پابندی ہے۔ چند منٹ بعد دوبارہ کوشش کریں۔');
+      throw new Error('زیادہ کوششوں کی وجہ سے عارضی وقفہ ہے۔ چند منٹ بعد دوبارہ کوشش کریں۔');
     }
     throw new Error(err instanceof Error ? err.message : 'ای میل لاگ ان میں خرابی۔');
   }
@@ -332,6 +342,92 @@ export async function sendAdminPasswordSetupEmail(): Promise<void> {
     }
     throw new Error(err instanceof Error ? err.message : 'ای میل بھیجنے میں مسئلہ۔');
   }
+}
+
+export async function sendAdminGmailMagicLink(): Promise<void> {
+  try {
+    const fallbackUrl = 'https://naqshbandia.github.io/Chack-Calculator/admin.html';
+    const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const redirectUrl =
+      currentOrigin.startsWith('https://') && !currentOrigin.includes('localhost')
+        ? `${currentOrigin}/admin.html`
+        : fallbackUrl;
+
+    await sendSignInLinkToEmail(auth, ADMIN_EMAIL, {
+      url: redirectUrl,
+      handleCodeInApp: true,
+    });
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+      throw new Error(
+        'Email Link آن نہیں ہے — یا تو Firebase Console → Email/Password میں "Email link" آن کریں، یا پھر نیچے "پاس ورڈ سیٹ لنک بھیجیں" استعمال کریں۔'
+      );
+    }
+    throw new Error(err instanceof Error ? err.message : 'جی میل لنک بھیجنے میں مسئلہ۔');
+  }
+}
+
+export async function completeAdminLoginFromGmailPaste(
+  pastedInput: string,
+  newPasswordForReset?: string
+): Promise<User> {
+  const raw = pastedInput.trim();
+  if (!raw) {
+    throw new Error('براہ کرم Gmail سے کاپی کیا ہوا لنک یا کوڈ یہاں پیسٹ کریں۔');
+  }
+
+  // Case 1: Firebase Passwordless Sign-In Email Link
+  if (isSignInWithEmailLink(auth, raw)) {
+    const cred = await signInWithEmailLink(auth, ADMIN_EMAIL, raw);
+    if (isAuthorizedAdminUser(cred.user)) {
+      await ensureAdminProfileDoc(cred.user);
+    }
+    return cred.user;
+  }
+
+  // Case 2: Password Reset Link (or raw oobCode) copied from Gmail
+  let oobCode = '';
+  let mode = '';
+  try {
+    if (raw.startsWith('http://') || raw.startsWith('https://')) {
+      const parsed = new URL(raw);
+      oobCode = parsed.searchParams.get('oobCode') || '';
+      mode = parsed.searchParams.get('mode') || '';
+    } else if (raw.includes('oobCode=')) {
+      const match = raw.match(/oobCode=([^&\s]+)/);
+      oobCode = match ? decodeURIComponent(match[1]) : '';
+    } else if (raw.length >= 20 && !raw.includes(' ')) {
+      oobCode = raw;
+    }
+  } catch {
+    // ignore URL parse error
+  }
+
+  if (!oobCode) {
+    throw new Error('پیسٹ کیا گیا لنک درست نہیں ہے۔ Gmail سے پورا نیلا لنک کاپی کر کے یہاں پیسٹ کریں۔');
+  }
+
+  if (mode === 'signIn') {
+    const fakeFullUrl = raw.startsWith('http') ? raw : `https://localhost/__/auth/action?mode=signIn&oobCode=${encodeURIComponent(oobCode)}`;
+    const cred = await signInWithEmailLink(auth, ADMIN_EMAIL, fakeFullUrl);
+    if (isAuthorizedAdminUser(cred.user)) {
+      await ensureAdminProfileDoc(cred.user);
+    }
+    return cred.user;
+  }
+
+  const chosenPass = (newPasswordForReset || '').trim();
+  if (chosenPass.length < 6) {
+    throw new Error('لنک کے ساتھ اپنا نیا 6 ہندسوں کا پاس ورڈ/کوڈ بھی اوپر والے باکس میں لکھیں تاکہ وہ سیٹ ہو سکے۔');
+  }
+
+  await confirmPasswordReset(auth, oobCode, chosenPass);
+  const cred = await signInWithEmailAndPassword(auth, ADMIN_EMAIL, chosenPass);
+  if (isAuthorizedAdminUser(cred.user)) {
+    await ensureAdminProfileDoc(cred.user);
+  }
+  return cred.user;
 }
 
 export async function resendAdminVerificationEmail(): Promise<void> {
