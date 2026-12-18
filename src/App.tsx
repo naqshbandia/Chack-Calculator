@@ -20,6 +20,10 @@ import {
   calculateExpectedOtp,
   computeSectionSubtotal,
 } from './utils/calculator';
+import {
+  checkRemoteDeviceBlocked,
+  submitCustomerRegistrationToCloud,
+} from './services/firebaseService';
 import { MessageCircle, ShieldAlert, RotateCcw, RefreshCw, ArrowDown } from 'lucide-react';
 
 export default function App() {
@@ -112,11 +116,15 @@ export default function App() {
 
   // Load initial local data
   useEffect(() => {
+    const runFullBlockSync = async (phoneVal: string) => {
+      await syncRemoteBlacklist();
+      await checkRemoteDeviceBlocked(phoneVal, getDeviceId());
+      checkBlockStatus(phoneVal);
+    };
+
     const handleOnline = () => {
       setIsOnline(true);
-      syncRemoteBlacklist().then(() => {
-        checkBlockStatus(localStorage.getItem('userPhone') || '');
-      });
+      void runFullBlockSync(localStorage.getItem('userPhone') || '');
     };
     const handleOffline = () => setIsOnline(false);
     window.addEventListener('online', handleOnline);
@@ -138,10 +146,10 @@ export default function App() {
     if (savedPhone) setUserPhone(savedPhone);
 
     checkBlockStatus(savedPhone);
-    syncRemoteBlacklist().then(() => checkBlockStatus(savedPhone));
+    void runFullBlockSync(savedPhone);
     const syncTimer = window.setInterval(() => {
       if (navigator.onLine) {
-        syncRemoteBlacklist().then(() => checkBlockStatus(localStorage.getItem('userPhone') || ''));
+        void runFullBlockSync(localStorage.getItem('userPhone') || '');
       }
     }, 60000);
 
@@ -313,7 +321,7 @@ export default function App() {
     localStorage.setItem('userPhone', phone);
     localStorage.setItem('appStatus', 'locked');
 
-    // Record in registered users list for admin visibility
+    // Record in registered users list & sync to live Firestore Admin database
     const coupon = calculateExpectedOtp(phone, deviceId);
     const newEntry: RegisteredUser = {
       name,
@@ -321,10 +329,12 @@ export default function App() {
       deviceId,
       registeredAt: new Date().toLocaleDateString('ur-PK') + ' ' + new Date().toLocaleTimeString(),
       couponCode: coupon,
+      status: 'pending',
     };
     const updatedUsers = [newEntry, ...registeredUsers.filter(u => u.phone !== phone)];
     setRegisteredUsers(updatedUsers);
     localStorage.setItem('registered_users', JSON.stringify(updatedUsers));
+    void submitCustomerRegistrationToCloud({ name, phone, deviceId, couponCode: coupon });
   };
 
   const handleUnlock = () => {

@@ -1,30 +1,45 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  X, 
-  ShieldAlert, 
-  KeyRound, 
-  Ban, 
-  Plus, 
-  Copy, 
-  Check, 
-  MessageCircle, 
-  Lock, 
-  Unlock, 
-  Users, 
+import { onAuthStateChanged, User } from 'firebase/auth';
+import {
+  X,
+  ShieldAlert,
+  KeyRound,
+  Ban,
+  Copy,
+  Check,
+  MessageCircle,
+  Lock,
+  Unlock,
+  Users,
   AlertTriangle,
-  RotateCcw
+  ExternalLink,
+  CheckCircle2,
+  Clock,
+  Cloud,
 } from 'lucide-react';
-import { 
-  calculateExpectedOtp, 
-  getBlacklist, 
+import {
+  calculateExpectedOtp,
+  getBlacklist,
   verifyAdminPassword,
   blockItem,
   unblockItem,
   clearEntireBlacklist,
   isUserBlocked,
   formatWhatsAppPhone,
-  openExternalUrl
+  openExternalUrl,
+  getShareableAppUrl,
 } from '../utils/calculator';
+import { auth } from '../firebase';
+import {
+  ADMIN_EMAIL,
+  adminSetBlacklistKey,
+  adminToggleUserAccess,
+  CloudBlacklistRecord,
+  isAuthorizedAdminUser,
+  signInAdminWithGoogle,
+  subscribeAllRegistrations,
+  subscribeCloudBlacklist,
+} from '../services/firebaseService';
 import { RegisteredUser, AppTheme } from '../types';
 
 interface Props {
@@ -40,14 +55,19 @@ export const AdminPanelModal: React.FC<Props> = ({
   onClose,
   registeredUsers,
   onBlacklistUpdated,
-  theme,
 }) => {
   const [isAdminAuth, setIsAdminAuth] = useState(false);
   const [adminPass, setAdminPass] = useState('');
   const [authError, setAuthError] = useState('');
-  
+
+  // Firebase Cloud Admin Auth
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [cloudUsers, setCloudUsers] = useState<RegisteredUser[]>([]);
+  const [cloudBlacklist, setCloudBlacklist] = useState<CloudBlacklistRecord[]>([]);
+  const [cloudLoading, setCloudLoading] = useState(false);
+
   // Admin Tabs: 'generator' | 'blacklist' | 'users'
-  const [activeTab, setActiveTab] = useState<'generator' | 'blacklist' | 'users'>('generator');
+  const [activeTab, setActiveTab] = useState<'generator' | 'blacklist' | 'users'>('users');
 
   // Generator inputs
   const [targetPhone, setTargetPhone] = useState('');
@@ -60,10 +80,18 @@ export const AdminPanelModal: React.FC<Props> = ({
   const [newBlockItem, setNewBlockItem] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
 
+  const isCloudAdmin = isAuthorizedAdminUser(firebaseUser);
+
   const refreshBlacklistState = () => {
-    const list = getBlacklist();
-    setBlacklist(list);
+    setBlacklist(getBlacklist());
   };
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setFirebaseUser(u);
+    });
+    return unsub;
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
@@ -71,6 +99,25 @@ export const AdminPanelModal: React.FC<Props> = ({
       setStatusMessage('');
     }
   }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || !isAdminAuth || !isCloudAdmin) {
+      return;
+    }
+
+    const unsubUsers = subscribeAllRegistrations(
+      (list) => setCloudUsers(list),
+      (err) => setStatusMessage('⚠️ کلاؤڈ کسٹمرز لوڈ ناکام: ' + err.message)
+    );
+    const unsubBlack = subscribeCloudBlacklist(
+      (items) => setCloudBlacklist(items),
+      (err) => setStatusMessage('⚠️ کلاؤڈ بلیک لسٹ لوڈ ناکام: ' + err.message)
+    );
+    return () => {
+      unsubUsers();
+      unsubBlack();
+    };
+  }, [isOpen, isAdminAuth, isCloudAdmin]);
 
   if (!isOpen) return null;
 
@@ -82,6 +129,25 @@ export const AdminPanelModal: React.FC<Props> = ({
     } else {
       setAuthError('غلط ایڈمن پن کوڈ! صرف مجاز ایڈمن ہی رسائی حاصل کر سکتا ہے۔');
     }
+  };
+
+  const handleCloudGoogleSignIn = async () => {
+    setCloudLoading(true);
+    try {
+      await signInAdminWithGoogle();
+      setStatusMessage('✅ گوگل کلاؤڈ لائیو ڈیٹا منسلک ہو گیا!');
+      setTimeout(() => setStatusMessage(''), 3000);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'گوگل سائن ان میں مسئلہ');
+      setTimeout(() => setStatusMessage(''), 4000);
+    } finally {
+      setCloudLoading(false);
+    }
+  };
+
+  const handleOpenDedicatedAdminApp = () => {
+    const base = getShareableAppUrl().replace(/\/+$/, '');
+    openExternalUrl(`${base}/admin.html`);
   };
 
   const handleGenerateCode = (e: React.FormEvent) => {
@@ -103,7 +169,8 @@ export const AdminPanelModal: React.FC<Props> = ({
   };
 
   const handleSendWhatsAppToCustomer = (phone: string, code: string, custName = 'محترم گاہک') => {
-    const text = `السلام علیکم ${custName}!%0A` +
+    const text =
+      `السلام علیکم ${custName}!%0A` +
       `آپ کی فیس موصول ہو گئی ہے اور ابوحماد پرو چک کیلکولیٹر کیلیے آپ کا ان لاک کوپن کوڈ یہ ہے:%0A%0A` +
       `🔑 *کوپن کوڈ:* ${code}%0A%0A` +
       `اس کوڈ کو ایپ کے سیکیورٹی لاک میں درج کر کے ان لاک کریں۔ شکریہ!%0A` +
@@ -111,25 +178,39 @@ export const AdminPanelModal: React.FC<Props> = ({
 
     const target = formatWhatsAppPhone(phone);
     const url = target
-      ? `https://wa.me/${target}?text=${text}`
-      : `https://wa.me/?text=${text}`;
+      ? `https://api.whatsapp.com/send?phone=${target}&text=${text}`
+      : `https://api.whatsapp.com/send?text=${text}`;
     openExternalUrl(url);
   };
 
-  const handleAddBlockItem = (e: React.FormEvent) => {
+  const handleAddBlockItem = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = newBlockItem.trim();
     if (!clean) return;
     blockItem(clean);
+    if (isCloudAdmin) {
+      try {
+        await adminSetBlacklistKey(clean, true);
+      } catch (err) {
+        setStatusMessage(err instanceof Error ? err.message : 'کلاؤڈ بلاک ناکام');
+      }
+    }
     refreshBlacklistState();
     setNewBlockItem('');
     onBlacklistUpdated();
-    setStatusMessage(`✅ "${clean}" کو بلاک لسٹ میں شامل کر دیا گیا ہے۔`);
+    setStatusMessage(`✅ "${clean}" کو بلاک لسٹ میں شامل کر دیا گیا۔`);
     setTimeout(() => setStatusMessage(''), 3000);
   };
 
-  const handleRemoveBlockItem = (item: string) => {
+  const handleRemoveBlockItem = async (item: string) => {
     unblockItem(item);
+    if (isCloudAdmin) {
+      try {
+        await adminSetBlacklistKey(item, false);
+      } catch (err) {
+        setStatusMessage(err instanceof Error ? err.message : 'کلاؤڈ بحالی ناکام');
+      }
+    }
     refreshBlacklistState();
     onBlacklistUpdated();
     setStatusMessage(`✅ کسٹمر "${item}" کو کامیابی سے بحال (Unblock) کر دیا گیا ہے۔`);
@@ -140,30 +221,55 @@ export const AdminPanelModal: React.FC<Props> = ({
     clearEntireBlacklist();
     refreshBlacklistState();
     onBlacklistUpdated();
-    setStatusMessage('✅ بلاک لسٹ مکمل خالی کر دی گئی ہے۔ تمام صارفین بحال ہیں۔');
+    setStatusMessage('✅ مقامی بلاک لسٹ صاف کر دی گئی ہے۔');
     setTimeout(() => setStatusMessage(''), 3000);
   };
 
-  const handleQuickToggleBlockUser = (user: RegisteredUser) => {
-    const isCurrentlyBlocked = isUserBlocked(user.phone, user.deviceId);
+  const handleQuickToggleBlockUser = async (user: RegisteredUser) => {
+    const isCurrentlyBlocked =
+      user.status === 'blocked' ||
+      isUserBlocked(user.phone, user.deviceId) ||
+      cloudBlacklist.some((b) => b.key === user.deviceId || user.phone.includes(b.key));
+
     if (isCurrentlyBlocked) {
-      // Unblock user
       unblockItem(user.phone);
       if (user.deviceId) unblockItem(user.deviceId);
-      refreshBlacklistState();
-      onBlacklistUpdated();
-      setStatusMessage(`✅ ${user.name} (${user.phone}) کی رسائی بحال کر دی گئی ہے۔`);
-      setTimeout(() => setStatusMessage(''), 3000);
     } else {
-      // Block user
       blockItem(user.phone);
       if (user.deviceId) blockItem(user.deviceId);
-      refreshBlacklistState();
-      onBlacklistUpdated();
-      setStatusMessage(`🚫 ${user.name} کو بلاک کر دیا گیا ہے۔`);
-      setTimeout(() => setStatusMessage(''), 3000);
     }
+
+    if (isCloudAdmin) {
+      try {
+        await adminToggleUserAccess(user, !isCurrentlyBlocked);
+      } catch (err) {
+        setStatusMessage(err instanceof Error ? err.message : 'کلاؤڈ اپڈیٹ ناکام');
+      }
+    }
+
+    refreshBlacklistState();
+    onBlacklistUpdated();
+    setStatusMessage(
+      !isCurrentlyBlocked
+        ? `🚫 ${user.name} کو بلاک کر دیا گیا ہے۔`
+        : `✅ ${user.name} (${user.phone}) کی رسائی بحال کر دی گئی ہے۔`
+    );
+    setTimeout(() => setStatusMessage(''), 3000);
   };
+
+  // Merge cloud users (when signed in) + any local-only registrations
+  const combinedUsers: RegisteredUser[] = isCloudAdmin
+    ? [
+        ...cloudUsers,
+        ...registeredUsers.filter(
+          (localU) => !cloudUsers.some((cu) => cu.deviceId === localU.deviceId && cu.phone === localU.phone)
+        ),
+      ]
+    : registeredUsers;
+
+  const combinedBlacklist = Array.from(
+    new Set([...cloudBlacklist.map((b) => b.key), ...blacklist])
+  );
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-black/85 backdrop-blur-md overflow-y-auto" dir="rtl">
@@ -171,12 +277,12 @@ export const AdminPanelModal: React.FC<Props> = ({
         {/* Close Button */}
         <button
           onClick={onClose}
-          className="absolute top-4 left-4 p-2 rounded-full bg-black/50 text-gray-300 hover:text-white"
+          className="absolute top-4 left-4 p-2 rounded-full bg-black/50 text-gray-300 hover:text-white cursor-pointer"
         >
           <X className="w-5 h-5" />
         </button>
 
-        {/* Modal Header (Code is strictly hidden) */}
+        {/* Modal Header */}
         <div className="text-center pb-4 border-b border-[#ffd700]/30">
           <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-gradient-to-tr from-[#ffd700] to-[#b8860b] text-black shadow-lg mb-2">
             <ShieldAlert className="w-8 h-8 stroke-[2.2]" />
@@ -185,13 +291,13 @@ export const AdminPanelModal: React.FC<Props> = ({
             خفیہ ایڈمن پورٹل (Admin Panel)
           </h2>
           <p className="text-xs text-gray-300 mt-1">
-            صرف مجاز ایڈمن کنٹرول: کوپن جنریٹر، بلاک لسٹ اور کسٹمر کنٹرول
+            کوپن جنریٹر، لائیو کسٹمر لسٹ اور ریموٹ بلیک لسٹ کنٹرول
           </p>
         </div>
 
         {/* Status notification toast */}
         {statusMessage && (
-          <div className="my-2 p-2.5 rounded-xl bg-emerald-950 border border-emerald-400 text-emerald-300 text-xs text-center font-bold animate-in fade-in">
+          <div className="my-2 p-2.5 rounded-xl bg-emerald-950 border border-emerald-400 text-emerald-300 text-xs text-center font-bold">
             {statusMessage}
           </div>
         )}
@@ -204,9 +310,7 @@ export const AdminPanelModal: React.FC<Props> = ({
               <label className="block text-sm font-bold text-gray-200">
                 ایڈمن خفیہ پن کوڈ درج کریں:
               </label>
-              <p className="text-xs text-gray-400">
-                (صرف ایڈمن کی ذاتی رسائی کیلیے)
-              </p>
+              <p className="text-xs text-gray-400">(صرف ایڈمن کی ذاتی رسائی کیلیے)</p>
             </div>
 
             <input
@@ -235,11 +339,68 @@ export const AdminPanelModal: React.FC<Props> = ({
         ) : (
           /* Authenticated Admin Dashboard */
           <div className="py-3 space-y-4">
+            {/* Cloud Sync + Standalone Admin App Banner */}
+            <div className="p-3 rounded-2xl bg-black/50 border border-[#00ffcc]/40 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-bold">
+                  <Cloud className={`w-4 h-4 ${isCloudAdmin ? 'text-[#00ffcc]' : 'text-amber-400'}`} />
+                  <span>
+                    {isCloudAdmin
+                      ? `لائیو کلاؤڈ منسلک (${firebaseUser?.email})`
+                      : 'لائیو کسٹمرز دیکھنے کیلئے گوگل سائن ان کریں:'}
+                  </span>
+                </div>
+                {!isCloudAdmin && (
+                  <button
+                    type="button"
+                    disabled={cloudLoading}
+                    onClick={handleCloudGoogleSignIn}
+                    className="px-3 py-1 bg-white text-black font-black text-[11px] rounded-lg cursor-pointer"
+                  >
+                    {cloudLoading ? 'جاری...' : `سائن ان (${ADMIN_EMAIL})`}
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleOpenDedicatedAdminApp}
+                className="w-full py-2 px-3 bg-emerald-900/80 hover:bg-emerald-800 border border-[#00ffcc]/40 text-[#00ffcc] font-black text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>الگ ایڈمن کنٹرول ایپ (Admin App / PWA) کھولیں</span>
+              </button>
+            </div>
+
             {/* Tabs */}
             <div className="grid grid-cols-3 gap-1.5 bg-black/50 p-1.5 rounded-xl border border-[#ffd700]/30 text-xs font-bold">
               <button
+                onClick={() => setActiveTab('users')}
+                className={`py-2 px-1 rounded-lg transition flex items-center justify-center gap-1 cursor-pointer ${
+                  activeTab === 'users'
+                    ? 'bg-emerald-600 text-white shadow'
+                    : 'text-gray-300 hover:text-white'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>کسٹمرز ({combinedUsers.length})</span>
+              </button>
+
+              <button
+                onClick={() => setActiveTab('blacklist')}
+                className={`py-2 px-1 rounded-lg transition flex items-center justify-center gap-1 cursor-pointer ${
+                  activeTab === 'blacklist'
+                    ? 'bg-rose-600 text-white shadow'
+                    : 'text-gray-300 hover:text-white'
+                }`}
+              >
+                <Ban className="w-3.5 h-3.5" />
+                <span>بلیک لسٹ ({combinedBlacklist.length})</span>
+              </button>
+
+              <button
                 onClick={() => setActiveTab('generator')}
-                className={`py-2 px-1 rounded-lg transition flex items-center justify-center gap-1 ${
+                className={`py-2 px-1 rounded-lg transition flex items-center justify-center gap-1 cursor-pointer ${
                   activeTab === 'generator'
                     ? 'bg-[#ffd700] text-black shadow'
                     : 'text-gray-300 hover:text-white'
@@ -248,39 +409,187 @@ export const AdminPanelModal: React.FC<Props> = ({
                 <KeyRound className="w-3.5 h-3.5" />
                 <span>کوپن جنریٹر</span>
               </button>
-
-              <button
-                onClick={() => setActiveTab('blacklist')}
-                className={`py-2 px-1 rounded-lg transition flex items-center justify-center gap-1 ${
-                  activeTab === 'blacklist'
-                    ? 'bg-rose-600 text-white shadow'
-                    : 'text-gray-300 hover:text-white'
-                }`}
-              >
-                <Ban className="w-3.5 h-3.5" />
-                <span>بلیک لسٹ ({blacklist.length})</span>
-              </button>
-
-              <button
-                onClick={() => setActiveTab('users')}
-                className={`py-2 px-1 rounded-lg transition flex items-center justify-center gap-1 ${
-                  activeTab === 'users'
-                    ? 'bg-emerald-600 text-white shadow'
-                    : 'text-gray-300 hover:text-white'
-                }`}
-              >
-                <Users className="w-3.5 h-3.5" />
-                <span>کسٹمرز ({registeredUsers.length})</span>
-              </button>
             </div>
 
-            {/* TAB 1: INSTANT COUPON GENERATOR */}
-            {activeTab === 'generator' && (
-              <div className="space-y-4">
-                <div className="bg-emerald-950/40 border border-emerald-500/30 rounded-xl p-3 text-xs text-gray-200">
-                  💡 جب گاہک EasyPaisa (03329106002) پر فیس ادا کرے، تو اس کا موبائل نمبر اور ڈیوائس آئی ڈی نیچے درج کریں اور <strong>"کوڈ بنائیں"</strong> دبائیں۔ فوراً اس کا خاص ان لاک کوڈ تیار ہو جائے گا جسے آپ ایک کلک سے واٹس ایپ پر بھیج سکتے ہیں۔
+            {/* TAB: CUSTOMERS */}
+            {activeTab === 'users' && (
+              <div className="space-y-3">
+                <div className="text-xs text-gray-300 font-semibold flex justify-between items-center">
+                  <span>رجسٹرڈ کسٹمرز ({combinedUsers.length}):</span>
+                  <span className="text-[10px] text-gray-400">1-کلک پر ریموٹ بلاک / بحال کریں</span>
                 </div>
 
+                <div className="max-h-72 overflow-y-auto space-y-2 pr-1">
+                  {combinedUsers.length === 0 ? (
+                    <div className="text-center py-8 text-xs text-gray-400 bg-black/30 rounded-xl border border-gray-800">
+                      ابھی تک کوئی کسٹمر رجسٹر نہیں ہوا ہے۔
+                    </div>
+                  ) : (
+                    combinedUsers.map((user, idx) => {
+                      const userIsBlocked =
+                        user.status === 'blocked' ||
+                        isUserBlocked(user.phone, user.deviceId) ||
+                        cloudBlacklist.some((b) => b.key === user.deviceId || user.phone.includes(b.key));
+                      const isSuspicious = user.status === 'suspicious' || (user.attempts || 0) >= 3;
+
+                      return (
+                        <div
+                          key={user.id || idx}
+                          className={`border rounded-xl p-3 text-xs space-y-2 transition ${
+                            userIsBlocked
+                              ? 'bg-rose-950/40 border-rose-600/80 shadow-md'
+                              : isSuspicious
+                              ? 'bg-amber-950/35 border-amber-500/80'
+                              : 'bg-black/50 border-gray-700 hover:border-[#ffd700]/50'
+                          }`}
+                        >
+                          <div className="flex justify-between items-center gap-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-extrabold text-sm text-[#ffd700]">{user.name}</span>
+                              {userIsBlocked ? (
+                                <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold">
+                                  بلاک شدہ
+                                </span>
+                              ) : isSuspicious ? (
+                                <span className="px-2 py-0.5 rounded bg-amber-500 text-black text-[10px] font-bold">
+                                  مشکوک ({user.attempts} کوششیں)
+                                </span>
+                              ) : user.status === 'verified' ? (
+                                <span className="px-2 py-0.5 rounded bg-emerald-800 text-emerald-200 text-[10px] font-bold inline-flex items-center gap-0.5">
+                                  <CheckCircle2 className="w-3 h-3" /> تصدیق شدہ
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded bg-sky-800 text-sky-200 text-[10px] font-bold inline-flex items-center gap-0.5">
+                                  <Clock className="w-3 h-3" /> نیا (OTP انتظار)
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[10px] text-gray-400">{user.registeredAt}</span>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-1 text-[11px] text-gray-300">
+                            <div>موبائل: <span className="text-white font-mono" dir="ltr">{user.phone}</span></div>
+                            <div>ڈیوائس: <span className="text-white font-mono">{user.deviceId}</span></div>
+                          </div>
+
+                          <div className="flex items-center justify-between pt-1 border-t border-gray-800">
+                            <div>
+                              <span className="text-[10px] text-gray-300">کوڈ: </span>
+                              <span className="font-mono font-bold text-[#00ffcc] text-xs">{user.couponCode}</span>
+                            </div>
+
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                onClick={() => handleQuickToggleBlockUser(user)}
+                                className={`px-2.5 py-1 rounded-lg font-bold text-[11px] flex items-center gap-1 cursor-pointer transition ${
+                                  userIsBlocked
+                                    ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                                    : 'bg-rose-700 hover:bg-rose-600 text-white'
+                                }`}
+                              >
+                                {userIsBlocked ? (
+                                  <>
+                                    <Unlock className="w-3 h-3" />
+                                    <span>بحال</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Ban className="w-3 h-3" />
+                                    <span>بلاک</span>
+                                  </>
+                                )}
+                              </button>
+
+                              <button
+                                onClick={() => handleSendWhatsAppToCustomer(user.phone, user.couponCode, user.name)}
+                                className="px-2.5 py-1 bg-teal-700 hover:bg-teal-600 text-white rounded-lg font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                              >
+                                <MessageCircle className="w-3 h-3 fill-current" />
+                                <span>کوڈ</span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* TAB: BLACKLIST */}
+            {activeTab === 'blacklist' && (
+              <div className="space-y-4">
+                <div className="bg-rose-950/40 border border-rose-500/40 rounded-xl p-3 text-xs text-gray-200">
+                  <div className="font-bold text-rose-300 flex items-center gap-1 mb-1">
+                    <AlertTriangle className="w-4 h-4 text-rose-400" />
+                    بلیک لسٹ کنٹرول (بلاک و بحالی):
+                  </div>
+                  نمبر یا ڈیوائس آئی ڈی شامل کرنے سے کلاؤڈ اور مقامی دونوں جگہ فوری بلاک ہو جائے گا۔
+                </div>
+
+                <form onSubmit={handleAddBlockItem} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={newBlockItem}
+                    onChange={(e) => setNewBlockItem(e.target.value)}
+                    placeholder="موبائل نمبر (03...) یا ڈیوائس آئی ڈی..."
+                    dir="ltr"
+                    className="flex-1 py-2.5 px-3 rounded-xl bg-white text-black font-bold text-xs border-2 border-rose-500 outline-none"
+                  />
+                  <button
+                    type="submit"
+                    className="px-4 py-2.5 bg-rose-600 hover:bg-rose-500 text-white font-black text-xs rounded-xl flex items-center gap-1 shadow cursor-pointer"
+                  >
+                    <Ban className="w-4 h-4" />
+                    <span>فوری بلاک</span>
+                  </button>
+                </form>
+
+                <div className="bg-black/50 border border-gray-700 rounded-xl p-3 max-h-60 overflow-y-auto space-y-2">
+                  <div className="text-xs font-bold text-gray-300 flex justify-between items-center border-b border-gray-700 pb-1.5">
+                    <span>موجودہ بلاک شدہ افراد ({combinedBlacklist.length}):</span>
+                    {blacklist.length > 0 && (
+                      <button
+                        onClick={handleClearAll}
+                        className="text-[11px] text-rose-400 hover:underline font-bold cursor-pointer"
+                      >
+                        مقامی لسٹ صاف کریں
+                      </button>
+                    )}
+                  </div>
+
+                  {combinedBlacklist.length === 0 ? (
+                    <div className="text-center py-6 text-xs text-emerald-400 font-bold">
+                      ✅ اس وقت کوئی نمبر بلاک نہیں ہے۔
+                    </div>
+                  ) : (
+                    combinedBlacklist.map((item, index) => (
+                      <div
+                        key={index}
+                        className="flex items-center justify-between p-2.5 rounded-lg bg-rose-950/40 border border-rose-900/80 text-xs"
+                      >
+                        <div className="flex items-center gap-2">
+                          <Ban className="w-4 h-4 text-rose-400" />
+                          <span className="font-mono font-bold text-rose-200" dir="ltr">{item}</span>
+                        </div>
+                        <button
+                          onClick={() => handleRemoveBlockItem(item)}
+                          className="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-black flex items-center gap-1 cursor-pointer"
+                        >
+                          <Unlock className="w-3.5 h-3.5" />
+                          <span>بحال کریں</span>
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* TAB: COUPON GENERATOR */}
+            {activeTab === 'generator' && (
+              <div className="space-y-4">
                 <form onSubmit={handleGenerateCode} className="space-y-3 bg-black/40 p-4 rounded-xl border border-gray-700">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
@@ -316,16 +625,12 @@ export const AdminPanelModal: React.FC<Props> = ({
                     type="submit"
                     className="w-full py-2.5 bg-gradient-to-r from-[#ffd700] to-[#b8860b] hover:from-[#ffe040] hover:to-[#c59210] text-black font-extrabold rounded-lg text-sm shadow transition cursor-pointer"
                   >
-                    ⚡ ان لاک کوپن کوڈ بنائیں (Generate Code)
+                    ⚡ ان لاک کوپن کوڈ بنائیں
                   </button>
                 </form>
 
-                {/* Generated Code Result Box */}
                 {generatedCode && (
-                  <div className="bg-gradient-to-r from-emerald-950 to-black border-2 border-[#00ffcc] p-4 rounded-xl text-center space-y-3 animate-in zoom-in-95">
-                    <div className="text-xs text-gray-300 font-semibold">
-                      کسٹمر ({targetPhone}) کیلیے تیار شدہ ان لاک کوپن کوڈ:
-                    </div>
+                  <div className="bg-gradient-to-r from-emerald-950 to-black border-2 border-[#00ffcc] p-4 rounded-xl text-center space-y-3">
                     <div className="text-3xl font-black text-[#00ffcc] font-mono tracking-widest bg-black/60 py-2 px-4 rounded-lg inline-block border border-[#00ffcc]/40">
                       {generatedCode}
                     </div>
@@ -333,190 +638,22 @@ export const AdminPanelModal: React.FC<Props> = ({
                     <div className="flex items-center justify-center gap-2 pt-1">
                       <button
                         onClick={handleCopyCode}
-                        className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                        className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                       >
                         {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                        <span>{copied ? 'کاپی ہوگیا!' : 'کوڈ کاپی کریں'}</span>
+                        <span>{copied ? 'کاپی ہوگیا!' : 'کوڈ کاپی'}</span>
                       </button>
 
                       <button
                         onClick={() => handleSendWhatsAppToCustomer(targetPhone, generatedCode)}
-                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow transition cursor-pointer"
+                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                       >
                         <MessageCircle className="w-3.5 h-3.5 fill-current" />
-                        <span>واٹس ایپ پر کسٹمر کو بھیجیں</span>
+                        <span>واٹس ایپ بھیجیں</span>
                       </button>
                     </div>
                   </div>
                 )}
-              </div>
-            )}
-
-            {/* TAB 2: ROBUST BLACKLIST WITH RELIABLE UNBLOCK */}
-            {activeTab === 'blacklist' && (
-              <div className="space-y-4">
-                <div className="bg-rose-950/40 border border-rose-500/40 rounded-xl p-3 text-xs text-gray-200">
-                  <div className="font-bold text-rose-300 flex items-center gap-1 mb-1">
-                    <AlertTriangle className="w-4 h-4 text-rose-400" />
-                    بلیک لسٹ کنٹرول (بلاک و بحالی):
-                  </div>
-                  اگر کسی نے فیس ادا نہیں کی تو اس کا <strong>موبائل نمبر</strong> یا <strong>ڈیوائس آئی ڈی</strong> یہاں درج کر کے بلاک کریں۔ فیس ادا کرنے کے بعد نیچے دیئے گئے <strong>"بحال کریں (Unblock)"</strong> بٹن پر کلک کریں، نمبر لسٹ سے فوری نکل جائے گا اور کسٹمر کی ایپ فورا بحال ہو جائے گی۔
-                </div>
-
-                {/* Add to blocklist */}
-                <form onSubmit={handleAddBlockItem} className="flex gap-2">
-                  <input
-                    type="text"
-                    value={newBlockItem}
-                    onChange={(e) => setNewBlockItem(e.target.value)}
-                    placeholder="موبائل نمبر (03...) یا ڈیوائس آئی ڈی درج کریں..."
-                    dir="ltr"
-                    className="flex-1 py-2.5 px-3 rounded-xl bg-white text-black font-bold text-xs border-2 border-rose-500 outline-none"
-                  />
-                  <button
-                    type="submit"
-                    className="px-4 py-2.5 bg-rose-600 hover:bg-rose-500 text-white font-black text-xs rounded-xl flex items-center gap-1 shadow cursor-pointer active:scale-95 transition"
-                  >
-                    <Ban className="w-4 h-4" />
-                    <span>فوری بلاک کریں</span>
-                  </button>
-                </form>
-
-                {/* Blacklist Items List */}
-                <div className="bg-black/50 border border-gray-700 rounded-xl p-3 max-h-60 overflow-y-auto space-y-2">
-                  <div className="text-xs font-bold text-gray-300 flex justify-between items-center border-b border-gray-700 pb-1.5">
-                    <span>موجودہ بلاک شدہ افراد ({blacklist.length}):</span>
-                    {blacklist.length > 0 && (
-                      <button
-                        onClick={handleClearAll}
-                        className="text-[11px] text-rose-400 hover:underline font-bold"
-                      >
-                        تمام لسٹ صاف کریں
-                      </button>
-                    )}
-                  </div>
-
-                  {blacklist.length === 0 ? (
-                    <div className="text-center py-6 text-xs text-emerald-400 font-bold">
-                      ✅ اس وقت کوئی نمبر بلاک نہیں ہے۔ تمام صارفین بحال ہیں۔
-                    </div>
-                  ) : (
-                    blacklist.map((item, index) => (
-                      <div
-                        key={index}
-                        className="flex items-center justify-between p-2.5 rounded-lg bg-rose-950/40 border border-rose-900/80 text-xs"
-                      >
-                        <div className="flex items-center gap-2">
-                          <Ban className="w-4 h-4 text-rose-400" />
-                          <span className="font-mono font-bold text-rose-200" dir="ltr">{item}</span>
-                          <span className="text-[10px] text-rose-400">(بلاک شدہ)</span>
-                        </div>
-                        <button
-                          onClick={() => handleRemoveBlockItem(item)}
-                          title="رقم مل گئی - فوری بحال کریں"
-                          className="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-black transition flex items-center gap-1 cursor-pointer shadow-lg active:scale-95"
-                        >
-                          <Unlock className="w-3.5 h-3.5" />
-                          <span>بحال کریں (Unblock)</span>
-                        </button>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* TAB 3: CUSTOMERS LIST WITH 1-CLICK BLOCK/UNBLOCK */}
-            {activeTab === 'users' && (
-              <div className="space-y-3">
-                <div className="text-xs text-gray-300 font-semibold flex justify-between items-center">
-                  <span>تمام رجسٹرڈ صارفین کی تفصیلات ({registeredUsers.length}):</span>
-                  <span className="text-[10px] text-gray-400">یہاں سے 1-کلک پر بلاک یا بحال کریں</span>
-                </div>
-
-                <div className="max-h-72 overflow-y-auto space-y-2 pr-1">
-                  {registeredUsers.length === 0 ? (
-                    <div className="text-center py-8 text-xs text-gray-400 bg-black/30 rounded-xl border border-gray-800">
-                      ابھی تک کوئی کسٹمر رجسٹر نہیں ہوا ہے۔
-                    </div>
-                  ) : (
-                    registeredUsers.map((user, idx) => {
-                      const userIsBlocked = isUserBlocked(user.phone, user.deviceId);
-                      return (
-                        <div
-                          key={idx}
-                          className={`border rounded-xl p-3 text-xs space-y-2 transition ${
-                            userIsBlocked
-                              ? 'bg-rose-950/40 border-rose-600/80 shadow-md'
-                              : 'bg-black/50 border-gray-700 hover:border-[#ffd700]/50'
-                          }`}
-                        >
-                          <div className="flex justify-between items-center">
-                            <div className="flex items-center gap-2">
-                              <span className="font-extrabold text-sm text-[#ffd700]">{user.name}</span>
-                              {userIsBlocked ? (
-                                <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold">
-                                  بلاک شدہ (فیس واجب الادا)
-                                </span>
-                              ) : (
-                                <span className="px-2 py-0.5 rounded bg-emerald-900 text-emerald-300 text-[10px] font-bold">
-                                  فعال (Active)
-                                </span>
-                              )}
-                            </div>
-                            <span className="text-[10px] text-gray-400">{user.registeredAt}</span>
-                          </div>
-
-                          <div className="grid grid-cols-2 gap-1 text-[11px] text-gray-300">
-                            <div>موبائل: <span className="text-white font-mono" dir="ltr">{user.phone}</span></div>
-                            <div>ڈیوائس: <span className="text-white font-mono">{user.deviceId}</span></div>
-                          </div>
-
-                          {/* Action row */}
-                          <div className="flex items-center justify-between pt-1 border-t border-gray-800">
-                            <div>
-                              <span className="text-[10px] text-gray-300">کوڈ: </span>
-                              <span className="font-mono font-bold text-[#00ffcc] text-xs">{user.couponCode}</span>
-                            </div>
-
-                            <div className="flex items-center gap-1.5">
-                              {/* 1-Click Block / Unblock Toggle */}
-                              <button
-                                onClick={() => handleQuickToggleBlockUser(user)}
-                                className={`px-2.5 py-1 rounded-lg font-bold text-[11px] flex items-center gap-1 cursor-pointer transition shadow active:scale-95 ${
-                                  userIsBlocked
-                                    ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                                    : 'bg-rose-700 hover:bg-rose-600 text-white'
-                                }`}
-                              >
-                                {userIsBlocked ? (
-                                  <>
-                                    <Unlock className="w-3 h-3" />
-                                    <span>بحال کریں</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Ban className="w-3 h-3" />
-                                    <span>بلاک کریں</span>
-                                  </>
-                                )}
-                              </button>
-
-                              {/* Send WhatsApp code */}
-                              <button
-                                onClick={() => handleSendWhatsAppToCustomer(user.phone, user.couponCode, user.name)}
-                                className="px-2.5 py-1 bg-teal-700 hover:bg-teal-600 text-white rounded-lg font-bold text-[11px] flex items-center gap-1 cursor-pointer"
-                              >
-                                <MessageCircle className="w-3 h-3 fill-current" />
-                                <span>کوڈ بھیجیں</span>
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
               </div>
             )}
           </div>
@@ -527,7 +664,7 @@ export const AdminPanelModal: React.FC<Props> = ({
           <span>ایڈمن: قدرت اللہ خان (03329106002)</span>
           <button
             onClick={onClose}
-            className="px-4 py-1.5 bg-gray-800 hover:bg-gray-700 text-white rounded-lg text-xs font-bold"
+            className="px-4 py-1.5 bg-gray-800 hover:bg-gray-700 text-white rounded-lg text-xs font-bold cursor-pointer"
           >
             بند کریں
           </button>

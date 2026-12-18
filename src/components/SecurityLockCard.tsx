@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { Lock, Unlock, MessageCircle, RotateCcw, Share2 } from 'lucide-react';
 import { getDeviceId, verifyCouponCode } from '../utils/calculator';
+import { recordCustomerFailedAttempt, recordCustomerUnlockSuccess } from '../services/firebaseService';
 import { AppTheme } from '../types';
 
 interface Props {
@@ -22,6 +23,7 @@ export const SecurityLockCard: React.FC<Props> = ({
 }) => {
   const [couponCode, setCouponCode] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const failedCountRef = useRef(0);
   const deviceId = getDeviceId();
   const isDark = theme === 'dark';
 
@@ -36,8 +38,11 @@ export const SecurityLockCard: React.FC<Props> = ({
 
     const isValid = verifyCouponCode(couponCode, userPhone, deviceId);
     if (isValid) {
+      void recordCustomerUnlockSuccess(userName, userPhone, deviceId, couponCode);
       onUnlock();
     } else {
+      failedCountRef.current += 1;
+      void recordCustomerFailedAttempt(userName, userPhone, deviceId, failedCountRef.current);
       setErrorMsg('غلط کوڈ! فیس ادا کرنے کے بعد واٹس ایپ (03329106002) سے درست کوڈ حاصل کریں۔');
     }
   };

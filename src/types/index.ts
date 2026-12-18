@@ -59,13 +59,22 @@ export interface SavedBill {
   shopProfile?: ShopProfile;
 }
 
+export type CloudRegistrationStatus = 'pending' | 'verified' | 'blocked' | 'suspicious';
+export type RuntimePlatform = 'APK' | 'PWA' | 'WEB';
+
 export interface RegisteredUser {
+  id?: string;
   name: string;
   phone: string;
   deviceId: string;
   registeredAt: string;
   couponCode: string;
   isBlocked?: boolean;
+  status?: CloudRegistrationStatus;
+  platform?: RuntimePlatform;
+  attempts?: number;
+  adminNote?: string;
+  updatedAtMs?: number;
 }
 
 export type AppStatus = 'register' | 'locked' | 'unlocked';

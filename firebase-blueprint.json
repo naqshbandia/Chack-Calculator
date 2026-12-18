@@ -1,0 +1,139 @@
+{
+  "entities": {
+    "AdminProfile": {
+      "title": "AdminProfile",
+      "description": "Authorized administrator account authorized to view customer registrations and manage the remote blacklist.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the administrator",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified email address of the administrator",
+          "maxLength": 160
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name of the administrator",
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin profile was created"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "CustomerRegistration": {
+      "title": "CustomerRegistration",
+      "description": "Tracks customer device registration, OTP verification status, and suspicious activity for admin review.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Deterministic registration ID combining phone and deviceId",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Customer full name",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "phone": {
+          "type": "string",
+          "description": "Customer mobile number",
+          "minLength": 5,
+          "maxLength": 25
+        },
+        "deviceId": {
+          "type": "string",
+          "description": "4-digit hardware/browser device identifier",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "couponCode": {
+          "type": "string",
+          "description": "Expected or submitted coupon code",
+          "maxLength": 32
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "verified", "blocked", "suspicious"],
+          "description": "Current verification/access state of the customer device"
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["APK", "PWA", "WEB"],
+          "description": "App runtime platform"
+        },
+        "attempts": {
+          "type": "integer",
+          "description": "Number of failed unlock attempts recorded"
+        },
+        "adminNote": {
+          "type": "string",
+          "description": "Optional note written by the admin",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of initial registration"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest registration or status update"
+        }
+      },
+      "required": ["id", "name", "phone", "deviceId", "status", "platform", "attempts", "createdAt", "updatedAt"]
+    },
+    "BlacklistEntry": {
+      "title": "BlacklistEntry",
+      "description": "Zero-PII remote block flag keyed by normalized phone digits or device ID.",
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "Normalized phone digits or device ID matching document ID",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "blocked": {
+          "type": "boolean",
+          "description": "Whether this key is actively blocked"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of block/unblock action"
+        }
+      },
+      "required": ["key", "blocked", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminProfile" },
+      "description": "Authorized admin profile documents"
+    },
+    "/registrations/{registrationId}": {
+      "schema": { "$ref": "#/entities/CustomerRegistration" },
+      "description": "Customer registration & verification records monitored by admin"
+    },
+    "/blacklist/{entryId}": {
+      "schema": { "$ref": "#/entities/BlacklistEntry" },
+      "description": "Remote blacklist flags checked by customer apps and managed by admin"
+    }
+  }
+}

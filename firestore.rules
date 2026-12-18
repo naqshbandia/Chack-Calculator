@@ -1,0 +1,143 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== PRIMITIVE HELPERS ====================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'mirakhel2023@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isSignedIn()
+            && request.auth.token.email_verified == true
+            && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    // ==================== VALIDATION BLUEPRINTS ====================
+    function isValidAdminProfile(data, adminUid) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'createdAt'])
+        && data.uid is string && data.uid == adminUid && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 100))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidRegistration(data, registrationId) {
+      return data.keys().hasAll(['id', 'name', 'phone', 'deviceId', 'status', 'platform', 'attempts', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'phone', 'deviceId', 'couponCode', 'status', 'platform', 'attempts', 'adminNote', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == registrationId && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 25
+        && data.deviceId is string && data.deviceId.size() >= 2 && data.deviceId.size() <= 32 && data.deviceId.matches('^[a-zA-Z0-9_\\-]+$')
+        && (!('couponCode' in data) || (data.couponCode is string && data.couponCode.size() <= 32))
+        && data.status in ['pending', 'verified', 'blocked', 'suspicious']
+        && data.platform in ['APK', 'PWA', 'WEB']
+        && data.attempts is int && data.attempts >= 0 && data.attempts <= 1000
+        && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 200))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBlacklistEntry(data, entryId) {
+      return data.keys().hasAll(['key', 'blocked', 'updatedAt'])
+        && data.keys().hasOnly(['key', 'blocked', 'updatedAt'])
+        && data.key is string && data.key == entryId && data.key.size() >= 2 && data.key.size() <= 40 && data.key.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.blocked is bool
+        && data.updatedAt is timestamp;
+    }
+
+    // ==================== COLLECTION RULES ====================
+
+    // 1. Admin profiles (strictly admin & self-owner read)
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && isSignedIn() && (request.auth.uid == adminUid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(adminUid)
+        && isAdmin()
+        && isValidAdminProfile(incoming(), adminUid)
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(adminUid)
+        && isAdmin()
+        && isValidAdminProfile(incoming(), adminUid)
+        && incoming().createdAt == existing().createdAt
+        && incoming().uid == existing().uid;
+      allow delete: if isValidId(adminUid) && isAdmin();
+    }
+
+    // 2. Customer registrations (Admin has full visibility & control; customer app submits pending & updates own non-blocked status)
+    match /registrations/{registrationId} {
+      allow get: if isValidId(registrationId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isValidId(registrationId)
+        && isValidRegistration(incoming(), registrationId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (incoming().status == 'pending' && !('adminNote' in incoming()))
+        );
+
+      allow update: if isValidId(registrationId)
+        && isValidRegistration(incoming(), registrationId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().status != 'blocked'
+            && incoming().name == existing().name
+            && incoming().phone == existing().phone
+            && incoming().deviceId == existing().deviceId
+            && incoming().status in ['pending', 'verified', 'suspicious']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'attempts', 'platform', 'updatedAt', 'couponCode'])
+          )
+        );
+
+      allow delete: if isValidId(registrationId) && isAdmin();
+    }
+
+    // 3. Remote blacklist (Zero-PII key flags: single-doc get allowed for block check, list/write strictly Admin-only)
+    match /blacklist/{entryId} {
+      allow get: if isValidId(entryId);
+      allow list: if isAdmin();
+      allow create: if isValidId(entryId)
+        && isAdmin()
+        && isValidBlacklistEntry(incoming(), entryId)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(entryId)
+        && isAdmin()
+        && isValidBlacklistEntry(incoming(), entryId)
+        && incoming().key == existing().key
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['blocked', 'updatedAt']);
+      allow delete: if isValidId(entryId) && isAdmin();
+    }
+  }
+}

@@ -48,7 +48,7 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallbackDenylist: [/\/blacklist\.json/, /\/admin-blacklist\.html/],
+          navigateFallbackDenylist: [/\/blacklist\.json/, /\/admin-blacklist\.html/, /\/admin\.html/],
           runtimeCaching: [
             {
               urlPattern: /\/blacklist\.json/i,
@@ -100,6 +100,14 @@ export default defineConfig(() => {
         },
       }),
     ],
+    build: {
+      rollupOptions: {
+        input: {
+          main: path.resolve(__dirname, 'index.html'),
+          admin: path.resolve(__dirname, 'admin.html'),
+        },
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
