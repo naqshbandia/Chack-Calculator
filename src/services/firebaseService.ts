@@ -271,14 +271,27 @@ export function isAdminEmailPendingVerification(user: User | null): boolean {
 }
 
 export async function signInAdminWithGoogle(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
-  const user = result.user;
-  if (!isAuthorizedAdminUser(user)) {
-    await signOut(auth);
-    throw new Error(`صرف مجاز ایڈمن اکاؤنٹ (${ADMIN_EMAIL}) سے لاگ ان کریں۔`);
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    const user = result.user;
+    if (!isAuthorizedAdminUser(user)) {
+      await signOut(auth);
+      throw new Error(`صرف مجاز ایڈمن اکاؤنٹ (${ADMIN_EMAIL}) سے لاگ ان کریں۔`);
+    }
+    await ensureAdminProfileDoc(user);
+    return user;
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/unauthorized-domain') {
+      throw new Error(
+        'اس ویب سائٹ کا ڈومین Firebase میں شامل نہیں ہے۔ Firebase Console → Authentication → Settings → Authorized domains میں اپنا ڈومین شامل کریں۔'
+      );
+    }
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      throw new Error('گوگل سائن ان ونڈو بند کر دی گئی۔ دوبارہ کوشش کریں۔');
+    }
+    throw new Error(err instanceof Error ? err.message : 'گوگل سائن ان میں خرابی۔');
   }
-  await ensureAdminProfileDoc(user);
-  return user;
 }
 
 export async function signInAdminWithEmail(password: string): Promise<User> {
@@ -459,6 +472,11 @@ export async function completeAdminLoginFromGmailPaste(
     return cred.user;
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+      throw new Error(
+        'Firebase Console میں "Email/Password" بند ہے۔ Firebase Console → Authentication → Sign-in method میں جا کر Email/Password کو Enable (آن) کر کے Save کریں، پھر دوبارہ یہ بٹن دبائیں۔'
+      );
+    }
     if (code === 'auth/expired-action-code' || code === 'auth/invalid-action-code') {
       throw new Error(
         'یہ لنک پرانا یا پہلے استعمال ہو چکا ہے۔ دوبارہ "جی میل پر لنک بھیجیں" دبا کر تازہ لنک منگوائیں (یا لنک پر کلک کر کے پاس ورڈ سیٹ کریں)۔'
