@@ -1,0 +1,8 @@
+{
+  "appId": "com.abuhamad.chackcalculator",
+  "appName": "Chack Calculator",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": true
+  }
+}
