@@ -25,7 +25,7 @@ import {
   Share,
   X,
 } from 'lucide-react';
-import { auth } from '../firebase';
+import { auth, getFirebaseProjectId } from '../firebase';
 import {
   ADMIN_EMAIL,
   adminDeleteRegistration,
@@ -41,6 +41,7 @@ import {
   subscribeAdminExtraAlerts,
   subscribeAllRegistrations,
   subscribeCloudBlacklist,
+  UNAUTHORIZED_DOMAIN_PREFIX,
 } from '../services/firebaseService';
 import { RegisteredUser } from '../types';
 import {
@@ -699,9 +700,52 @@ export default function AdminDashboardApp() {
             )}
 
             {authError && (
-              <div className="p-2.5 rounded-xl bg-rose-950 border border-rose-500 text-rose-200 text-xs font-bold leading-relaxed">
-                {authError}
-              </div>
+              authError.startsWith(UNAUTHORIZED_DOMAIN_PREFIX) ? (
+                <div className="p-3 rounded-2xl bg-rose-950/90 border border-rose-500 text-rose-100 text-xs space-y-2.5 text-right">
+                  <div className="font-black text-[#ffd700] text-center">
+                    ⚠️ یہ ڈومین ابھی Firebase Authorized Domains میں شامل نہیں ہے
+                  </div>
+                  <div className="bg-black/70 border border-white/15 rounded-xl p-2 flex items-center justify-between gap-2">
+                    <span className="font-mono text-[11px] text-[#00ffcc] truncate select-all" dir="ltr">
+                      {authError.slice(UNAUTHORIZED_DOMAIN_PREFIX.length) || window.location.hostname}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopy(authError.slice(UNAUTHORIZED_DOMAIN_PREFIX.length) || window.location.hostname)
+                      }
+                      className="px-2.5 py-1 bg-white text-black font-black rounded-lg text-[10px] shrink-0 cursor-pointer flex items-center gap-1"
+                    >
+                      {copiedCode === (authError.slice(UNAUTHORIZED_DOMAIN_PREFIX.length) || window.location.hostname) ? (
+                        <Check className="w-3 h-3 text-emerald-700" />
+                      ) : (
+                        <Copy className="w-3 h-3" />
+                      )}
+                      <span>کاپی</span>
+                    </button>
+                  </div>
+                  <div className="text-[11px] leading-relaxed text-rose-100">
+                    1️⃣ اوپر سے ڈومین کاپی کریں۔<br />
+                    2️⃣ نیچے بٹن سے Firebase Console کھولیں → <strong>Authorized domains → Add domain</strong> میں پیسٹ کریں۔<br />
+                    3️⃣ واپس آ کر دوبارہ گوگل سائن ان دبائیں۔
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openExternalUrl(
+                        `https://console.firebase.google.com/project/${getFirebaseProjectId()}/authentication/settings`
+                      )
+                    }
+                    className="w-full py-2 px-3 bg-[#ffd700] hover:bg-[#ffe040] text-black font-black rounded-xl text-xs cursor-pointer"
+                  >
+                    Firebase Authorized Domains کھولیں
+                  </button>
+                </div>
+              ) : (
+                <div className="p-2.5 rounded-xl bg-rose-950 border border-rose-500 text-rose-200 text-xs font-bold leading-relaxed">
+                  {authError}
+                </div>
+              )
             )}
 
             <button

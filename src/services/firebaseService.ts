@@ -273,6 +273,13 @@ function shouldFallbackToRedirect(code: string): boolean {
   return false;
 }
 
+export const UNAUTHORIZED_DOMAIN_PREFIX = 'UNAUTHORIZED_DOMAIN:';
+
+function formatUnauthorizedDomainMessage(): string {
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+  return `${UNAUTHORIZED_DOMAIN_PREFIX}${host}`;
+}
+
 export async function consumeAdminRedirectSignIn(): Promise<User | null> {
   try {
     const result = await getRedirectResult(auth);
@@ -286,9 +293,7 @@ export async function consumeAdminRedirectSignIn(): Promise<User | null> {
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code || '';
     if (code === 'auth/unauthorized-domain') {
-      throw new Error(
-        'اس ویب سائٹ کا ڈومین Firebase Authorized domains میں شامل نہیں ہے۔ Firebase Console → Authentication → Settings → Authorized domains میں شامل کریں۔'
-      );
+      throw new Error(formatUnauthorizedDomainMessage());
     }
     if (err instanceof Error && err.message.includes(ADMIN_EMAIL)) {
       throw err;
@@ -320,9 +325,7 @@ export async function signInAdminWithGoogle(): Promise<User | null> {
       return null;
     }
     if (code === 'auth/unauthorized-domain') {
-      throw new Error(
-        'اس ویب سائٹ کا ڈومین Firebase میں شامل نہیں ہے۔ Firebase Console → Authentication → Settings → Authorized domains میں اپنا ڈومین شامل کریں۔'
-      );
+      throw new Error(formatUnauthorizedDomainMessage());
     }
     if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
       // On Android Chrome / installed PWA, user or OS may close popup mid-flight; offer redirect fallback automatically

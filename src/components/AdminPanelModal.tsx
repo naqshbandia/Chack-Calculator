@@ -28,7 +28,7 @@ import {
   openExternalUrl,
   getShareableAppUrl,
 } from '../utils/calculator';
-import { auth } from '../firebase';
+import { auth, getFirebaseProjectId } from '../firebase';
 import {
   ADMIN_EMAIL,
   adminSetBlacklistKey,
@@ -40,6 +40,7 @@ import {
   signOutAdmin,
   subscribeAllRegistrations,
   subscribeCloudBlacklist,
+  UNAUTHORIZED_DOMAIN_PREFIX,
 } from '../services/firebaseService';
 import { RegisteredUser, AppTheme } from '../types';
 
@@ -351,9 +352,46 @@ export const AdminPanelModal: React.FC<Props> = ({
             )}
 
             {authError && (
-              <div className="p-2.5 rounded-xl bg-rose-950/80 border border-rose-500 text-rose-200 text-xs font-bold">
-                {authError}
-              </div>
+              authError.startsWith(UNAUTHORIZED_DOMAIN_PREFIX) ? (
+                <div className="p-3 rounded-2xl bg-rose-950/90 border border-rose-500 text-rose-100 text-xs space-y-2 text-right">
+                  <div className="font-black text-[#ffd700] text-center">
+                    ⚠️ یہ ڈومین Firebase Authorized Domains میں شامل نہیں ہے
+                  </div>
+                  <div className="bg-black/70 border border-white/15 rounded-xl p-2 flex items-center justify-between gap-2">
+                    <span className="font-mono text-[11px] text-[#00ffcc] truncate select-all" dir="ltr">
+                      {authError.slice(UNAUTHORIZED_DOMAIN_PREFIX.length) || window.location.hostname}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const host = authError.slice(UNAUTHORIZED_DOMAIN_PREFIX.length) || window.location.hostname;
+                        navigator.clipboard.writeText(host).catch(() => undefined);
+                        setStatusMessage(`✅ ڈومین "${host}" کاپی ہو گیا!`);
+                        setTimeout(() => setStatusMessage(''), 2500);
+                      }}
+                      className="px-2.5 py-1 bg-white text-black font-black rounded-lg text-[10px] shrink-0 cursor-pointer flex items-center gap-1"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>کاپی</span>
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openExternalUrl(
+                        `https://console.firebase.google.com/project/${getFirebaseProjectId()}/authentication/settings`
+                      )
+                    }
+                    className="w-full py-2 px-3 bg-[#ffd700] hover:bg-[#ffe040] text-black font-black rounded-xl text-xs cursor-pointer"
+                  >
+                    Firebase Authorized Domains کھولیں
+                  </button>
+                </div>
+              ) : (
+                <div className="p-2.5 rounded-xl bg-rose-950/80 border border-rose-500 text-rose-200 text-xs font-bold">
+                  {authError}
+                </div>
+              )
             )}
 
             <button

@@ -48,6 +48,10 @@ export let db: Firestore = activeConfig.firestoreDatabaseId
 export let auth: Auth = getAuth(app);
 export const googleProvider: GoogleAuthProvider = createProvider();
 
+export function getFirebaseProjectId(): string {
+  return activeConfig.projectId;
+}
+
 let initPromise: Promise<FirebaseAppletConfig> | null = null;
 
 async function fetchRuntimeConfig(): Promise<FirebaseAppletConfig> {
