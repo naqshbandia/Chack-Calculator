@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Search, Trash2, Eye, Share2, Printer } from 'lucide-react';
+import { X, Search, Trash2, Eye, Share2, FileText } from 'lucide-react';
 import { SavedBill, ShopProfile } from '../types';
 import { formatWhatsAppPhone, openExternalUrl } from '../utils/calculator';
 
@@ -173,11 +173,11 @@ export const SavedBillsModal: React.FC<Props> = ({
                       onSelectForPrint(bill);
                       onClose();
                     }}
-                    title="پرنٹ یا PDF / HD PNG بنائیں"
+                    title="A4 سائز کلک ایبل PDF بل بنائیں"
                     className="p-2 px-3 bg-[#8e24aa] hover:bg-[#7b1fa2] active:scale-95 text-white rounded-xl flex items-center gap-1 font-bold text-xs cursor-pointer touch-manipulation shadow"
                   >
-                    <Printer className="w-3.5 h-3.5" />
-                    <span>PDF / PNG</span>
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>A4 PDF</span>
                   </button>
 
                   <button

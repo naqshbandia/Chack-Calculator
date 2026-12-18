@@ -18,16 +18,9 @@ import {
   Share2,
   MessageCircle,
   ArrowRight,
-  ExternalLink,
-  Copy,
-  Check,
 } from 'lucide-react';
 import { AppTheme, ThemePreference } from '../types';
-import {
-  ARCHIVE_ITEM_ID,
-  ARCHIVE_DETAILS_URL,
-  openExternalUrl,
-} from '../utils/calculator';
+import { openExternalUrl } from '../utils/calculator';
 
 interface Props {
   userName?: string;
@@ -40,13 +33,14 @@ interface Props {
   onOpenAdminModal: () => void;
   onOpenShopSettings: () => void;
   onShowSavedBills: () => void;
+  onOpenMoreApps: () => void;
   onLockApp: () => void;
   onResetApp: () => void;
   onNewCalculation?: () => void;
   isOnline: boolean;
 }
 
-type MenuSubView = 'main' | 'about' | 'features' | 'more_apps' | 'privacy';
+type MenuSubView = 'main' | 'about' | 'features' | 'privacy';
 
 export const Header: React.FC<Props> = ({
   userName,
@@ -59,6 +53,7 @@ export const Header: React.FC<Props> = ({
   onOpenAdminModal,
   onOpenShopSettings,
   onShowSavedBills,
+  onOpenMoreApps,
   onLockApp,
   onResetApp,
   onNewCalculation,
@@ -67,7 +62,6 @@ export const Header: React.FC<Props> = ({
   const isDark = theme === 'dark';
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [menuView, setMenuView] = useState<MenuSubView>('main');
-  const [copiedArchive, setCopiedArchive] = useState(false);
   const logoTapCountRef = useRef(0);
   const logoTapTimerRef = useRef<number | null>(null);
 
@@ -94,16 +88,6 @@ export const Header: React.FC<Props> = ({
   const closeMenu = () => {
     setIsMenuOpen(false);
     setMenuView('main');
-  };
-
-  const handleCopyArchiveUrl = async () => {
-    try {
-      await navigator.clipboard.writeText(ARCHIVE_DETAILS_URL);
-      setCopiedArchive(true);
-      setTimeout(() => setCopiedArchive(false), 2000);
-    } catch {
-      // ignore
-    }
   };
 
   return (
@@ -415,10 +399,13 @@ export const Header: React.FC<Props> = ({
                     <span className="text-xs font-black">ایپ کی خصوصیات (App Features)</span>
                   </button>
 
-                  {/* 3. More Apps (with Archive.org ID abu-hamad-area-calculator_202612) */}
+                  {/* 3. More Apps (Opens MoreAppsModal synced with Archive.org folder) */}
                   <button
                     type="button"
-                    onClick={() => setMenuView('more_apps')}
+                    onClick={() => {
+                      closeMenu();
+                      onOpenMoreApps();
+                    }}
                     className={`w-full p-2.5 rounded-2xl border flex items-center gap-2.5 text-right cursor-pointer transition active:scale-[0.98] ${
                       isDark
                         ? 'bg-emerald-950/60 border-emerald-500/40 hover:bg-emerald-900/60'
@@ -431,7 +418,7 @@ export const Header: React.FC<Props> = ({
                     <div className="min-w-0 flex-1">
                       <div className="text-xs font-black">مزید ایپس (More Apps)</div>
                       <div className={`text-[10px] truncate ${isDark ? 'text-emerald-300' : 'text-emerald-800'}`}>
-                        ابوحماد ایریا کیلکولیٹر (Archive.org)
+                        ابوحماد گرافکس کی تمام ایپس مع آئیکن
                       </div>
                     </div>
                   </button>
@@ -512,50 +499,6 @@ export const Header: React.FC<Props> = ({
                     <li>لال زار اردو فونٹ کے ساتھ خوبصورت HD PNG اور PDF بل رسید</li>
                     <li>محفوظ شدہ بلز کا مکمل ریکارڈ اور براہِ راست واٹس ایپ شیئر</li>
                   </ul>
-                </div>
-              )}
-
-              {/* SUBVIEW: MORE APPS (Archive.org ID: abu-hamad-area-calculator_202612) */}
-              {menuView === 'more_apps' && (
-                <div className="space-y-3">
-                  <div className={`p-3.5 rounded-2xl border-2 space-y-2.5 ${
-                    isDark ? 'bg-emerald-950/50 border-[#ffd700]/60 text-white' : 'bg-emerald-50 border-emerald-500 text-slate-900'
-                  }`}>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className={`text-sm font-black ${isDark ? 'text-[#ffd700]' : 'text-emerald-950'}`}>
-                        ابوحماد ایریا کیلکولیٹر
-                      </span>
-                      <span className="text-[9.5px] font-mono bg-black text-[#00ffcc] px-2 py-0.5 rounded">
-                        Archive.org
-                      </span>
-                    </div>
-                    <p className={`text-[11px] leading-relaxed ${isDark ? 'text-gray-300' : 'text-slate-700'}`}>
-                      زمین، پلاٹ اور رقبے کی پیمائش (مرلہ، کنال، ایکڑ، فٹ) کے لیے ہماری دوسری بہترین ایپ Archive.org پر دستیاب ہے۔
-                    </p>
-                    <div className={`p-2 rounded-xl text-[10.5px] font-mono break-all border ${
-                      isDark ? 'bg-black/60 border-white/15 text-[#00ffcc]' : 'bg-white border-emerald-200 text-emerald-900'
-                    }`} dir="ltr">
-                      ID: {ARCHIVE_ITEM_ID}
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => openExternalUrl(ARCHIVE_DETAILS_URL)}
-                        className="py-2 px-2 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs rounded-xl flex items-center justify-center gap-1 cursor-pointer"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>کھولیں</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleCopyArchiveUrl}
-                        className="py-2 px-2 bg-[#ffd700] hover:bg-[#ffe040] text-black font-black text-xs rounded-xl flex items-center justify-center gap-1 cursor-pointer"
-                      >
-                        {copiedArchive ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                        <span>{copiedArchive ? 'کاپی!' : 'لنک کاپی'}</span>
-                      </button>
-                    </div>
-                  </div>
                 </div>
               )}
 

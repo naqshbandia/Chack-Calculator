@@ -9,6 +9,7 @@ import { SavedBillsModal } from './components/SavedBillsModal';
 import { BillPrintModal } from './components/BillPrintModal';
 import { AdminPanelModal } from './components/AdminPanelModal';
 import { ShopSettingsModal } from './components/ShopSettingsModal';
+import { MoreAppsModal } from './components/MoreAppsModal';
 import { AppStatus, SavedBill, ShopProfile, RegisteredUser, AppTheme, ThemePreference } from './types';
 import { 
   CHAK_CONFIGS, 
@@ -51,6 +52,7 @@ export default function App() {
 
   // Modals
   const [isAPKModalOpen, setIsAPKModalOpen] = useState(false);
+  const [isMoreAppsModalOpen, setIsMoreAppsModalOpen] = useState(false);
   const [isAdminModalOpen, setIsAdminModalOpen] = useState(false);
   const [isShopSettingsModalOpen, setIsShopSettingsModalOpen] = useState(false);
   const [isSavedBillsModalOpen, setIsSavedBillsModalOpen] = useState(false);
@@ -672,6 +674,7 @@ export default function App() {
           onOpenAdminModal={() => setIsAdminModalOpen(true)}
           onOpenShopSettings={() => setIsShopSettingsModalOpen(true)}
           onShowSavedBills={() => setIsSavedBillsModalOpen(true)}
+          onOpenMoreApps={() => setIsMoreAppsModalOpen(true)}
           onLockApp={handleLock}
           onResetApp={handleReset}
           onNewCalculation={handleNewCalculation}
@@ -777,6 +780,12 @@ export default function App() {
       <InstallPromptModal
         isOpen={isAPKModalOpen}
         onClose={() => setIsAPKModalOpen(false)}
+      />
+
+      <MoreAppsModal
+        isOpen={isMoreAppsModalOpen}
+        onClose={() => setIsMoreAppsModalOpen(false)}
+        theme={theme}
       />
 
       <SavedBillsModal

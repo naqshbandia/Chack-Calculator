@@ -869,7 +869,7 @@ export const CalculatorTable: React.FC<Props> = ({
           className="col-span-2 py-3 px-3 bg-[#8e24aa] hover:bg-[#7b1fa2] active:scale-95 text-white font-bold text-xs sm:text-sm rounded-2xl shadow-md transition flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation"
         >
           <FileText className="w-4 h-4" />
-          <span>📄 PDF بل / پرنٹ</span>
+          <span>📄 A4 PDF بل بنائیں</span>
         </button>
       </div>
 
