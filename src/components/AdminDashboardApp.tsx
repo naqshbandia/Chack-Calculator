@@ -46,7 +46,6 @@ import {
   calculateExpectedOtp,
   formatWhatsAppPhone,
   openExternalUrl,
-  verifyAdminPassword,
 } from '../utils/calculator';
 
 type AdminTab = 'customers' | 'blacklist' | 'generator';
@@ -60,17 +59,11 @@ interface BeforeInstallPromptEvent extends Event {
 export default function AdminDashboardApp() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [pinVerified, setPinVerified] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('ah_admin_pin_ok') === '1';
-    } catch {
-      return false;
-    }
-  });
-  const [pinInput, setPinInput] = useState('');
   const [authError, setAuthError] = useState('');
   const [authNotice, setAuthNotice] = useState('');
   const [isSigningIn, setIsSigningIn] = useState(false);
+  const [loginMethod, setLoginMethod] = useState<'gmailLink' | 'password'>('gmailLink');
+  const [linkRequested, setLinkRequested] = useState(false);
   const [emailPassword, setEmailPassword] = useState('');
   const [pastedGmailLink, setPastedGmailLink] = useState('');
   const isNativeApk = detectRuntimePlatform() === 'APK';
@@ -111,12 +104,6 @@ export default function AdminDashboardApp() {
       completeAdminLoginFromGmailPaste(window.location.href)
         .then((u) => {
           setFirebaseUser(u);
-          setPinVerified(true);
-          try {
-            localStorage.setItem('ah_admin_pin_ok', '1');
-          } catch {
-            // ignore
-          }
           window.history.replaceState({}, '', window.location.pathname);
           showToastMsg('✅ جی میل لنک سے کامیابی سے لاگ ان ہو گیا!');
         })
@@ -138,7 +125,7 @@ export default function AdminDashboardApp() {
   }, []);
 
   const isAuthorizedGoogle = isAuthorizedAdminUser(firebaseUser);
-  const isFullyUnlocked = pinVerified && isAuthorizedGoogle;
+  const isFullyUnlocked = isAuthorizedGoogle;
 
   useEffect(() => {
     if (!authReady || !isFullyUnlocked) {
@@ -167,20 +154,6 @@ export default function AdminDashboardApp() {
     };
   }, [authReady, isFullyUnlocked]);
 
-  const handlePinSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError('');
-    if (verifyAdminPassword(pinInput)) {
-      setPinVerified(true);
-      try {
-        localStorage.setItem('ah_admin_pin_ok', '1');
-      } catch {
-        // ignore
-      }
-    } else {
-      setAuthError('غلط ایڈمن پن کوڈ! صرف مجاز ایڈمن ہی رسائی حاصل کر سکتا ہے۔');
-    }
-  };
 
   const handleGoogleSignIn = async () => {
     setAuthError('');
@@ -223,13 +196,15 @@ export default function AdminDashboardApp() {
     try {
       try {
         await sendAdminGmailMagicLink();
+        setLinkRequested(true);
         setAuthNotice(
-          `✅ ${ADMIN_EMAIL} پر ڈائریکٹ لاگ ان لنک بھیج دیا گیا ہے! اپنی Gmail کھول کر لنک کاپی کریں اور نیچے پیسٹ کر کے کھولیں۔`
+          `✅ ${ADMIN_EMAIL} پر تصدیقی لنک بھیج دیا گیا ہے! Gmail کھول کر لنک کاپی کریں اور نیچے پیسٹ کر کے ایپ کھولیں۔`
         );
       } catch {
         await sendAdminPasswordSetupEmail();
+        setLinkRequested(true);
         setAuthNotice(
-          `✅ ${ADMIN_EMAIL} پر جی میل لنک بھیج دیا گیا ہے! Gmail سے نیلا لنک کاپی کر کے نیچے والے باکس میں پیسٹ کریں (اور اپنا کوئی بھی 6+ ہندسوں کا پاس ورڈ لکھ کر کھولیں)۔`
+          `✅ ${ADMIN_EMAIL} پر تصدیقی لنک بھیج دیا گیا ہے! Gmail سے لنک کاپی کر کے نیچے پیسٹ کریں اور اپنا 6+ ہندسوں کا کوڈ لکھ کر کھولیں۔`
         );
       }
     } catch (err) {
@@ -292,13 +267,9 @@ export default function AdminDashboardApp() {
 
   const handleLogout = async () => {
     await signOutAdmin();
-    setPinVerified(false);
-    setPinInput('');
-    try {
-      localStorage.removeItem('ah_admin_pin_ok');
-    } catch {
-      // ignore
-    }
+    setLinkRequested(false);
+    setPastedGmailLink('');
+    setEmailPassword('');
   };
 
   const handleInstallPwa = async () => {
@@ -478,54 +449,41 @@ export default function AdminDashboardApp() {
           </div>
         )}
 
-        {/* Auth Gates */}
-        {!pinVerified ? (
-          <form
-            onSubmit={handlePinSubmit}
-            className="max-w-md mx-auto bg-black/60 border-2 border-[#ffd700] rounded-3xl p-6 space-y-4 shadow-2xl mt-6"
-          >
-            <div className="text-center space-y-1.5">
-              <Lock className="w-10 h-10 text-[#ffd700] mx-auto" />
-              <h2 className="text-lg font-black text-[#ffd700]">ایڈمن خفیہ لاگ ان</h2>
-              <p className="text-xs text-gray-300">
-                مرحلہ 1: اپنا ایڈمن خفیہ پن کوڈ درج کریں
+        {/* Auth Gate */}
+        {!authReady ? (
+          <div className="max-w-md mx-auto bg-black/60 border-2 border-[#ffd700]/50 rounded-3xl p-8 text-center space-y-3 mt-10">
+            <RefreshCw className="w-8 h-8 text-[#00ffcc] mx-auto animate-spin" />
+            <p className="text-xs font-bold text-gray-300">ایڈمن سیشن چیک ہو رہا ہے...</p>
+          </div>
+        ) : !isFullyUnlocked ? (
+          <div className="max-w-md mx-auto bg-black/60 border-2 border-[#ffd700] rounded-3xl p-5 sm:p-6 text-center space-y-4 shadow-2xl mt-5">
+            <div className="space-y-1">
+              <ShieldAlert className="w-11 h-11 text-[#00ffcc] mx-auto" />
+              <h2 className="text-lg font-black text-[#ffd700]">ایڈمن ایپ تصدیق</h2>
+              <p className="text-[11px] text-gray-300 leading-relaxed">
+                صرف ایک بار تصدیق کریں — اس کے بعد ایپ ہمیشہ کھلی رہے گی
               </p>
             </div>
-            <input
-              type="password"
-              value={pinInput}
-              onChange={(e) => setPinInput(e.target.value)}
-              placeholder="••••••••"
-              className="w-full py-3.5 px-4 rounded-xl bg-white text-black font-black text-center text-xl tracking-[0.3em] border-2 border-[#ffd700] outline-none"
-              autoFocus
-            />
-            {authError && (
-              <div className="p-2.5 rounded-xl bg-rose-950 border border-rose-500 text-rose-200 text-xs font-bold text-center">
-                {authError}
-              </div>
-            )}
-            <button
-              type="submit"
-              className="w-full py-3 bg-gradient-to-r from-[#ffd700] to-[#b8860b] text-black font-black rounded-xl shadow cursor-pointer"
-            >
-              آگے بڑھیں
-            </button>
-          </form>
-        ) : !isAuthorizedGoogle ? (
-          <div className="max-w-md mx-auto bg-black/60 border-2 border-[#ffd700] rounded-3xl p-6 text-center space-y-4 shadow-2xl mt-6">
-            <ShieldAlert className="w-12 h-12 text-[#00ffcc] mx-auto" />
-            <h2 className="text-lg font-black text-[#ffd700]">ایڈمن کلاؤڈ تصدیق (مرحلہ 2)</h2>
-            <p className="text-xs text-gray-300 leading-relaxed">
-              لائیو کسٹمر لسٹ دیکھنے اور تمام ڈیوائسز کو ریموٹ بلاک/ان بلاک کرنے کے لیے اپنے مجاز ایڈمن ای میل
-              <span className="block font-mono text-[#00ffcc] mt-1" dir="ltr">
-                {ADMIN_EMAIL}
-              </span>
-              سے سائن ان کریں۔
-            </p>
+
+            {/* Locked Admin Email Field (Cannot be changed by anyone else) */}
+            <div className="bg-emerald-950/60 border border-[#00ffcc]/40 rounded-2xl p-3 space-y-1 text-right">
+              <label className="text-[11px] text-[#00ffcc] font-black flex items-center justify-between">
+                <span>مجاز ایڈمن جی میل (تبدیل نہیں ہو سکتا)</span>
+                <Lock className="w-3.5 h-3.5" />
+              </label>
+              <input
+                type="email"
+                value={ADMIN_EMAIL}
+                readOnly
+                disabled
+                dir="ltr"
+                className="w-full py-2 px-3 rounded-xl bg-black/70 border border-white/15 text-white font-mono text-xs text-center font-bold outline-none cursor-not-allowed"
+              />
+            </div>
 
             {firebaseUser && !isAuthorizedGoogle && !isAdminEmailPendingVerification(firebaseUser) && (
               <div className="p-2.5 rounded-xl bg-rose-950 border border-rose-500 text-rose-200 text-xs font-bold">
-                موجودہ ای میل ({firebaseUser.email}) مجاز نہیں ہے۔ براہ کرم {ADMIN_EMAIL} منتخب کریں۔
+                موجودہ ای میل ({firebaseUser.email}) مجاز نہیں ہے۔ براہ کرم {ADMIN_EMAIL} استعمال کریں۔
               </div>
             )}
 
@@ -564,84 +522,106 @@ export default function AdminDashboardApp() {
                 </button>
               </div>
             ) : (
-              <>
+              <div className="space-y-3">
                 {!isNativeApk && (
                   <button
                     type="button"
                     onClick={handleGoogleSignIn}
                     disabled={isSigningIn}
-                    className="w-full py-3.5 px-4 bg-white hover:bg-gray-100 text-black font-black text-sm rounded-xl shadow-lg flex items-center justify-center gap-2 cursor-pointer"
+                    className="w-full py-3 px-4 bg-white hover:bg-gray-100 text-black font-black text-sm rounded-xl shadow-lg flex items-center justify-center gap-2 cursor-pointer"
                   >
                     {isSigningIn ? <RefreshCw className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4 text-emerald-700" />}
                     <span>گوگل اکاؤنٹ سے سائن ان کریں</span>
                   </button>
                 )}
 
-                <form
-                  onSubmit={handleEmailSignIn}
-                  className="space-y-3 bg-black/40 border border-white/15 rounded-2xl p-3.5 text-right"
-                >
-                  <div className="text-[11px] text-[#ffd700] font-black text-center leading-relaxed">
-                    {isNativeApk
-                      ? 'صرف ایک بار تصدیق کریں — اس کے بعد دوبارہ کوڈ نہیں مانگے گا'
-                      : 'یا ای میل اور اپنا کوڈ / پاس ورڈ استعمال کریں (APK کے لیے)'}
-                  </div>
-                  <input
-                    type="email"
-                    value={ADMIN_EMAIL}
-                    readOnly
-                    dir="ltr"
-                    className="w-full py-2 px-3 rounded-xl bg-black/50 border border-white/20 text-emerald-300 font-mono text-xs text-center outline-none"
-                  />
-                  <input
-                    type="password"
-                    value={emailPassword}
-                    onChange={(e) => setEmailPassword(e.target.value)}
-                    placeholder="اپنا 6+ ہندسوں کا کوڈ / پاس ورڈ لکھیں"
-                    dir="ltr"
-                    className="w-full py-2.5 px-3 rounded-xl bg-white text-black font-bold text-xs text-center border border-[#ffd700] outline-none"
-                    required
-                  />
-                  <button
-                    type="submit"
-                    disabled={isSigningIn}
-                    className="w-full py-2.5 bg-gradient-to-r from-[#ffd700] to-[#b8860b] text-black font-black text-xs rounded-xl cursor-pointer shadow"
-                  >
-                    {isSigningIn ? 'لاگ ان ہو رہا ہے...' : 'لاگ ان کریں اور ایپ کھولیں'}
-                  </button>
-
-                  {/* Gmail Link / Code Copy-Paste Flow */}
-                  <div className="pt-2 border-t border-white/10 space-y-2">
-                    <div className="text-[11px] text-[#00ffcc] font-bold text-center">
-                      اگر پاس ورڈ یاد نہیں تو جی میل سے لنک منگوا کر پیسٹ کریں:
-                    </div>
+                {loginMethod === 'gmailLink' ? (
+                  <div className="space-y-2.5 bg-black/40 border border-white/15 rounded-2xl p-3.5 text-right">
                     <button
                       type="button"
                       onClick={handleSendGmailAuthLink}
                       disabled={isSigningIn}
-                      className="w-full py-2 bg-emerald-900/70 hover:bg-emerald-800 border border-[#00ffcc]/50 text-[#00ffcc] font-black text-xs rounded-xl cursor-pointer"
+                      className="w-full py-3 bg-gradient-to-r from-[#ffd700] to-[#b8860b] text-black font-black text-sm rounded-xl cursor-pointer shadow-lg"
                     >
-                      1. جی میل پر لاگ ان / سیٹ اپ لنک بھیجیں
+                      {isSigningIn
+                        ? 'بھیجا جا رہا ہے...'
+                        : linkRequested
+                          ? 'دوبارہ جی میل پر لنک بھیجیں'
+                          : 'سبمٹ کریں (جی میل پر لنک بھیجیں)'}
                     </button>
-                    <input
-                      type="text"
-                      value={pastedGmailLink}
-                      onChange={(e) => setPastedGmailLink(e.target.value)}
-                      placeholder="Gmail سے کاپی کیا ہوا لنک یہاں پیسٹ کریں"
-                      dir="ltr"
-                      className="w-full py-2 px-3 rounded-xl bg-black/70 border border-emerald-500/40 text-white placeholder-gray-400 font-mono text-[11px] text-center outline-none"
-                    />
+
+                    <div className="space-y-2 pt-2 border-t border-white/10">
+                      <input
+                        type="text"
+                        value={pastedGmailLink}
+                        onChange={(e) => setPastedGmailLink(e.target.value)}
+                        placeholder="Gmail سے کاپی کیا ہوا لنک / کوڈ یہاں پیسٹ کریں"
+                        dir="ltr"
+                        className="w-full py-2.5 px-3 rounded-xl bg-white text-black font-mono text-xs text-center border-2 border-[#00ffcc] outline-none"
+                      />
+                      <input
+                        type="password"
+                        value={emailPassword}
+                        onChange={(e) => setEmailPassword(e.target.value)}
+                        placeholder="اپنا 6+ ہندسوں کا نیا کوڈ لکھیں (پہلی بار)"
+                        dir="ltr"
+                        className="w-full py-2 px-3 rounded-xl bg-black/70 border border-white/25 text-white placeholder-gray-400 font-bold text-xs text-center outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={handlePasteGmailLogin}
+                        disabled={isSigningIn || !pastedGmailLink.trim()}
+                        className="w-full py-3 bg-[#00ffcc] disabled:opacity-40 text-black font-black text-xs rounded-xl cursor-pointer shadow"
+                      >
+                        {isSigningIn ? 'تصدیق ہو رہی ہے...' : 'تصدیق کریں اور ایڈمن پینل کھولیں'}
+                      </button>
+                    </div>
+
                     <button
                       type="button"
-                      onClick={handlePasteGmailLogin}
-                      disabled={isSigningIn || !pastedGmailLink.trim()}
-                      className="w-full py-2 bg-[#00ffcc] disabled:opacity-40 text-black font-black text-xs rounded-xl cursor-pointer shadow"
+                      onClick={() => {
+                        setLoginMethod('password');
+                        setAuthError('');
+                      }}
+                      className="w-full text-[11px] text-[#ffd700] underline font-bold text-center pt-1 cursor-pointer"
                     >
-                      2. پیسٹ کیے گئے جی میل لنک سے ایپ کھولیں
+                      پہلے سے کوڈ / پاس ورڈ سیٹ ہے؟ یہاں کلک کر کے ڈائریکٹ کھولیں
                     </button>
                   </div>
-                </form>
-              </>
+                ) : (
+                  <form
+                    onSubmit={handleEmailSignIn}
+                    className="space-y-2.5 bg-black/40 border border-white/15 rounded-2xl p-3.5 text-right"
+                  >
+                    <input
+                      type="password"
+                      value={emailPassword}
+                      onChange={(e) => setEmailPassword(e.target.value)}
+                      placeholder="اپنا 6+ ہندسوں کا کوڈ / پاس ورڈ لکھیں"
+                      dir="ltr"
+                      className="w-full py-2.5 px-3 rounded-xl bg-white text-black font-bold text-xs text-center border-2 border-[#ffd700] outline-none"
+                      required
+                    />
+                    <button
+                      type="submit"
+                      disabled={isSigningIn}
+                      className="w-full py-3 bg-gradient-to-r from-[#ffd700] to-[#b8860b] text-black font-black text-xs rounded-xl cursor-pointer shadow"
+                    >
+                      {isSigningIn ? 'کھل رہا ہے...' : 'ایڈمن پینل کھولیں'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLoginMethod('gmailLink');
+                        setAuthError('');
+                      }}
+                      className="w-full text-[11px] text-[#00ffcc] underline font-bold text-center pt-1 cursor-pointer"
+                    >
+                      واپس جی میل لنک کے ذریعے کھولیں
+                    </button>
+                  </form>
+                )}
+              </div>
             )}
           </div>
         ) : (
