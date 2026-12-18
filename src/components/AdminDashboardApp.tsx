@@ -28,11 +28,14 @@ import {
   Globe,
   Sun,
   Zap,
+  Clipboard,
+  UserCheck,
 } from 'lucide-react';
 import { auth, getFirebaseProjectId } from '../firebase';
 import {
   ADMIN_EMAIL,
   adminDeleteRegistration,
+  adminSaveCustomerRegistration,
   adminSetBlacklistKey,
   adminToggleUserAccess,
   CloudBlacklistRecord,
@@ -51,11 +54,13 @@ import {
 import { RegisteredUser } from '../types';
 import {
   calculateExpectedOtp,
+  cleanDigits,
   formatWhatsAppPhone,
   openExternalUrl,
+  parseWhatsAppRegistrationText,
 } from '../utils/calculator';
 
-type AdminKpiView = 'all' | 'pending' | 'verified' | 'suspicious' | 'blacklist';
+type AdminKpiView = 'all' | 'pending' | 'verified' | 'suspicious' | 'blacklist' | 'generator';
 
 interface AdminAlertItem {
   id: string;
@@ -157,7 +162,6 @@ export default function AdminDashboardApp() {
 
   // Compact overlay panels triggered from header controls
   const [showInbox, setShowInbox] = useState(false);
-  const [showGenerator, setShowGenerator] = useState(false);
   const [showIosInstallGuide, setShowIosInstallGuide] = useState(false);
 
   // Firestore data
@@ -182,10 +186,14 @@ export default function AdminDashboardApp() {
     return Notification.permission;
   });
 
-  // OTP Generator state
+  // OTP Generator, WhatsApp Paste & Old Code Lookup state
+  const [waPasteText, setWaPasteText] = useState('');
+  const [otpName, setOtpName] = useState('');
   const [otpPhone, setOtpPhone] = useState('');
   const [otpDevice, setOtpDevice] = useState('');
   const [generatedOtp, setGeneratedOtp] = useState('');
+  const [isSavingOtpUser, setIsSavingOtpUser] = useState(false);
+  const [oldCodeQuery, setOldCodeQuery] = useState('');
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   // PWA Install State & Wake Lock
@@ -541,13 +549,97 @@ export default function AdminDashboardApp() {
     }
   };
 
-  const handleGenerateOtp = (e: React.FormEvent) => {
+  const syncLocalCustomerDirectoryMirror = useCallback((entry: { name: string; phone: string; deviceId: string; couponCode: string }) => {
+    try {
+      const raw = localStorage.getItem('registered_users');
+      const existing: RegisteredUser[] = raw ? JSON.parse(raw) : [];
+      const list = Array.isArray(existing) ? existing : [];
+      const filtered = list.filter(
+        (u) => !(u.deviceId === entry.deviceId && cleanDigits(u.phone).slice(-10) === cleanDigits(entry.phone).slice(-10))
+      );
+      const updated: RegisteredUser[] = [
+        {
+          name: entry.name || `کسٹمر (${entry.phone})`,
+          phone: entry.phone,
+          deviceId: entry.deviceId,
+          couponCode: entry.couponCode,
+          registeredAt: new Date().toLocaleDateString('ur-PK'),
+          status: 'verified',
+        },
+        ...filtered,
+      ];
+      localStorage.setItem('registered_users', JSON.stringify(updated));
+    } catch {
+      // ignore storage quota
+    }
+  }, []);
+
+  const saveGeneratedCustomer = async (name: string, phone: string, deviceId: string, code: string) => {
+    setIsSavingOtpUser(true);
+    try {
+      await adminSaveCustomerRegistration({
+        name: name.trim(),
+        phone: phone.trim(),
+        deviceId: deviceId.trim(),
+        couponCode: code,
+      });
+      syncLocalCustomerDirectoryMirror({
+        name: name.trim(),
+        phone: phone.trim(),
+        deviceId: deviceId.trim(),
+        couponCode: code,
+      });
+      showToastMsg(`✅ کوڈ (${code}) بن گیا اور کسٹمر ڈائریکٹری میں محفوظ ہو گیا!`);
+    } catch (err) {
+      showToastMsg(err instanceof Error ? err.message : 'کسٹمر محفوظ کرنے میں مسئلہ');
+    } finally {
+      setIsSavingOtpUser(false);
+    }
+  };
+
+  const processWhatsAppPaste = async (rawText: string) => {
+    setWaPasteText(rawText);
+    const parsed = parseWhatsAppRegistrationText(rawText);
+    if (parsed.name) setOtpName(parsed.name);
+    if (parsed.phone) setOtpPhone(parsed.phone);
+    if (parsed.deviceId) setOtpDevice(parsed.deviceId);
+
+    const phoneDigits = cleanDigits(parsed.phone);
+    if (phoneDigits.length >= 5 && parsed.deviceId.trim().length >= 2) {
+      const code = calculateExpectedOtp(parsed.phone, parsed.deviceId);
+      setGeneratedOtp(code);
+      await saveGeneratedCustomer(parsed.name, parsed.phone, parsed.deviceId, code);
+    } else if (rawText.trim()) {
+      showToastMsg('ℹ️ میسج سے نمبر یا ڈیوائس آئی ڈی مکمل نہیں ملی — نیچے دستی خانے چیک کریں۔');
+    }
+  };
+
+  const handleDirectClipboardPaste = async () => {
+    try {
+      if (!navigator.clipboard?.readText) {
+        showToastMsg('⚠️ براہ کرم نیچے والے باکس میں دبا کر (Paste) کریں۔');
+        return;
+      }
+      const clip = await navigator.clipboard.readText();
+      if (!clip || !clip.trim()) {
+        showToastMsg('⚠️ کلپ بورڈ خالی ہے — پہلے واٹس ایپ میسج کاپی کریں۔');
+        return;
+      }
+      await processWhatsAppPaste(clip);
+    } catch {
+      showToastMsg('⚠️ کلپ بورڈ تک براہ راست رسائی نہیں ملی — نیچے باکس میں Paste کریں۔');
+    }
+  };
+
+  const handleGenerateOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!otpPhone.trim() || !otpDevice.trim()) {
-      showToastMsg('⚠️ موبائل نمبر اور ڈیوائس آئی ڈی دونوں درج کریں۔');
+      showToastMsg('⚠️ موبائل نمبر اور 4 ہندسوں کی ڈیوائس آئی ڈی دونوں درج کریں۔');
       return;
     }
-    setGeneratedOtp(calculateExpectedOtp(otpPhone.trim(), otpDevice.trim()));
+    const code = calculateExpectedOtp(otpPhone.trim(), otpDevice.trim());
+    setGeneratedOtp(code);
+    await saveGeneratedCustomer(otpName, otpPhone, otpDevice, code);
   };
 
   const markAllAlertsRead = () => {
@@ -587,11 +679,12 @@ export default function AdminDashboardApp() {
   });
 
   const viewTitleMap: Record<AdminKpiView, string> = {
-    all: 'تمام رجسٹرڈ کسٹمرز',
+    all: 'تمام رجسٹرڈ کسٹمرز (Customer List)',
     pending: 'نئے کسٹمرز (OTP انتظار)',
     verified: 'تصدیق شدہ (ان لاک) کسٹمرز',
-    suspicious: 'مشکوک / چوری الرٹ کسٹمرز',
+    suspicious: 'مشکوک / غلط OTP الرٹ',
     blacklist: 'ریموٹ بلیک لسٹ و بلاک شدہ کسٹمرز',
+    generator: 'ان لاک کوپن کوڈ جنریٹر',
   };
 
   return (
@@ -646,12 +739,12 @@ export default function AdminDashboardApp() {
                 <button
                   type="button"
                   onClick={() => {
-                    setShowGenerator((v) => !v);
+                    setActiveView((prev) => (prev === 'generator' ? 'all' : 'generator'));
                     setShowInbox(false);
                   }}
                   title="OTP کوپن جنریٹر"
                   className={`p-2 rounded-xl border cursor-pointer transition ${
-                    showGenerator
+                    activeView === 'generator'
                       ? 'bg-[#ffd700] text-black border-white'
                       : 'bg-black/50 text-[#ffd700] border-[#ffd700]/40 hover:bg-white/10'
                   }`}
@@ -821,13 +914,25 @@ export default function AdminDashboardApp() {
           <div className="space-y-4">
             {/* Live Monitoring & Screen Notification Control Panel */}
             <div className="bg-black/55 border border-emerald-500/40 rounded-2xl p-3.5 space-y-3 shadow-lg">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-                  <span className="text-xs font-black text-emerald-200">
-                    لائیو مانیٹرنگ فعال ہے — نیا کسٹمر، OTP الرٹ یا آرڈر فوراً اسکرین پر آئے گا
-                  </span>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2">
+                <div>
+                  <div className="text-xs font-black text-[#ffd700]">
+                    کسٹمر ایڈیشن ماسٹر کنٹرول
+                  </div>
+                  <div className="text-[11px] text-gray-300 font-bold flex items-center gap-1.5 flex-wrap">
+                    <span>قدرت اللہ خان</span>
+                    <span>•</span>
+                    <span dir="ltr" className="font-mono text-white">03329106002</span>
+                    <span>•</span>
+                    <span className="text-emerald-400 inline-flex items-center gap-1">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                      آن لائن
+                    </span>
+                  </div>
                 </div>
+                <span className="text-[11px] font-black text-emerald-200">
+                  لائیو مانیٹرنگ فعال ہے
+                </span>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -885,7 +990,6 @@ export default function AdminDashboardApp() {
                   type="button"
                   onClick={() => {
                     setShowInbox((v) => !v);
-                    setShowGenerator(false);
                     if (!showInbox) markAllAlertsRead();
                   }}
                   className={`relative px-3 py-1.5 rounded-xl font-black text-[11px] flex items-center gap-1.5 cursor-pointer border ${
@@ -905,26 +1009,26 @@ export default function AdminDashboardApp() {
               </div>
             </div>
 
-            {/* 5 Clickable KPI Count Cards (Direct Filtering — No Duplicate Bottom Tabs) */}
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            {/* 6 Clickable KPI Count Cards in Symmetrical 2-Column Mobile Grid (Direct Filtering — Zero Duplicate Bottom Tabs) */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
               <button
                 type="button"
                 onClick={() => setActiveView('all')}
-                className={`relative rounded-2xl p-3 text-center border-2 transition cursor-pointer ${
+                className={`relative rounded-2xl p-3.5 text-center border-2 transition cursor-pointer ${
                   activeView === 'all'
-                    ? 'bg-emerald-950/85 border-[#ffd700] shadow-lg scale-[1.01]'
+                    ? 'bg-emerald-950/90 border-[#ffd700] shadow-lg scale-[1.01]'
                     : 'bg-black/50 border-white/15 hover:border-white/40'
                 }`}
               >
                 <div className="text-2xl font-black text-[#ffd700] font-mono">{totalCount}</div>
-                <div className="text-[11px] text-white font-bold mt-0.5">کل کسٹمرز</div>
+                <div className="text-xs text-white font-bold mt-0.5">کل کسٹمرز</div>
                 <div className="text-[10px] text-[#ffd700] font-bold mt-1">فہرست کھولیں ▾</div>
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveView('pending')}
-                className={`relative rounded-2xl p-3 text-center border-2 transition cursor-pointer ${
+                className={`relative rounded-2xl p-3.5 text-center border-2 transition cursor-pointer ${
                   activeView === 'pending'
                     ? 'bg-sky-950/90 border-sky-400 shadow-lg scale-[1.01]'
                     : 'bg-sky-950/40 border-sky-500/35 hover:border-sky-400/70'
@@ -936,28 +1040,28 @@ export default function AdminDashboardApp() {
                   </span>
                 )}
                 <div className="text-2xl font-black text-sky-300 font-mono">{pendingCount}</div>
-                <div className="text-[11px] text-sky-100 font-bold mt-0.5">نئے / OTP انتظار</div>
+                <div className="text-xs text-sky-100 font-bold mt-0.5">نئے / OTP انتظار</div>
                 <div className="text-[10px] text-sky-300 font-bold mt-1">فہرست کھولیں ▾</div>
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveView('verified')}
-                className={`relative rounded-2xl p-3 text-center border-2 transition cursor-pointer ${
+                className={`relative rounded-2xl p-3.5 text-center border-2 transition cursor-pointer ${
                   activeView === 'verified'
                     ? 'bg-emerald-950/90 border-[#00ffcc] shadow-lg scale-[1.01]'
                     : 'bg-emerald-950/45 border-emerald-500/35 hover:border-[#00ffcc]/70'
                 }`}
               >
                 <div className="text-2xl font-black text-[#00ffcc] font-mono">{verifiedCount}</div>
-                <div className="text-[11px] text-emerald-100 font-bold mt-0.5">تصدیق شدہ</div>
+                <div className="text-xs text-emerald-100 font-bold mt-0.5">تصدیق شدہ (ان لاک)</div>
                 <div className="text-[10px] text-[#00ffcc] font-bold mt-1">فہرست کھولیں ▾</div>
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveView('suspicious')}
-                className={`relative rounded-2xl p-3 text-center border-2 transition cursor-pointer ${
+                className={`relative rounded-2xl p-3.5 text-center border-2 transition cursor-pointer ${
                   activeView === 'suspicious'
                     ? 'bg-amber-950/90 border-[#ffd700] shadow-lg scale-[1.01]'
                     : 'bg-amber-950/45 border-amber-500/35 hover:border-[#ffd700]/70'
@@ -969,22 +1073,38 @@ export default function AdminDashboardApp() {
                   </span>
                 )}
                 <div className="text-2xl font-black text-[#ffd700] font-mono">{suspiciousCount}</div>
-                <div className="text-[11px] text-amber-100 font-bold mt-0.5">مشکوک الرٹ</div>
+                <div className="text-xs text-amber-100 font-bold mt-0.5">مشکوک الرٹ</div>
                 <div className="text-[10px] text-[#ffd700] font-bold mt-1">فہرست کھولیں ▾</div>
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveView('blacklist')}
-                className={`relative col-span-2 sm:col-span-1 rounded-2xl p-3 text-center border-2 transition cursor-pointer ${
+                className={`relative rounded-2xl p-3.5 text-center border-2 transition cursor-pointer ${
                   activeView === 'blacklist'
                     ? 'bg-rose-950/90 border-rose-400 shadow-lg scale-[1.01]'
                     : 'bg-rose-950/45 border-rose-500/35 hover:border-rose-400/70'
                 }`}
               >
                 <div className="text-2xl font-black text-rose-400 font-mono">{blacklistCount}</div>
-                <div className="text-[11px] text-rose-100 font-bold mt-0.5">بلاک / بلیک لسٹ</div>
+                <div className="text-xs text-rose-100 font-bold mt-0.5">ریموٹ بلیک لسٹ</div>
                 <div className="text-[10px] text-rose-300 font-bold mt-1">فہرست کھولیں ▾</div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveView('generator')}
+                className={`relative rounded-2xl p-3.5 text-center border-2 transition cursor-pointer ${
+                  activeView === 'generator'
+                    ? 'bg-[#ffd700]/20 border-[#ffd700] shadow-lg scale-[1.01]'
+                    : 'bg-black/50 border-[#ffd700]/35 hover:border-[#ffd700]'
+                }`}
+              >
+                <div className="flex items-center justify-center h-8">
+                  <KeyRound className="w-6 h-6 text-[#ffd700]" />
+                </div>
+                <div className="text-xs text-[#ffd700] font-bold mt-0.5">کوپن کوڈ جنریٹر</div>
+                <div className="text-[10px] text-gray-300 font-bold mt-1">کوڈ بنائیں ▾</div>
               </button>
             </div>
 
@@ -1034,7 +1154,7 @@ export default function AdminDashboardApp() {
 
                 {alerts.length === 0 ? (
                   <div className="text-center py-6 text-xs text-gray-400 font-bold">
-                    ابھی تک کوئی نیا لائیو الرٹ موصول نہیں ہوا۔ جیسے ہی کوئی نیا کسٹمر یا آرڈر آئے گا، یہاں فوری الرٹ اور گھنٹی بجے گی۔
+                    ابھی تک کوئی نیا لائیو الرٹ موصول نہیں ہوا۔ جیسے ہی کوئی نیا کسٹمر یا مشکوک OTP سرگرمی آئے گی، یہاں فوری الرٹ اور گھنٹی بجے گی۔
                   </div>
                 ) : (
                   <div className="max-h-64 overflow-y-auto space-y-2">
@@ -1080,111 +1200,288 @@ export default function AdminDashboardApp() {
               </div>
             )}
 
-            {/* OTP COUPON GENERATOR PANEL (Header Toggle) */}
-            {showGenerator && (
-              <div className="bg-black/75 border-2 border-[#ffd700]/70 rounded-2xl p-4 space-y-4 shadow-2xl">
-                <div className="flex items-center justify-between border-b border-white/10 pb-2">
-                  <div className="flex items-center gap-2 text-sm font-black text-[#ffd700]">
-                    <KeyRound className="w-4 h-4" />
-                    <span>فوری ان لاک کوپن کوڈ جنریٹر</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowGenerator(false)}
-                    className="p-1 text-gray-400 hover:text-white cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
+            {/* ACTIVE KPI VIEW HEADER & SEARCH */}
+            {activeView !== 'generator' && (
+              <div className="bg-black/45 border border-white/15 rounded-2xl p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-xs sm:text-sm font-black text-[#ffd700]">
+                    {viewTitleMap[activeView]}
+                  </h2>
+                  <span className="text-[11px] font-mono text-gray-300">
+                    {activeView === 'blacklist'
+                      ? `${cloudBlacklist.length} بلاک اندراجات`
+                      : `${filteredCustomers.length} ریکارڈز`}
+                  </span>
                 </div>
 
-                <form onSubmit={handleGenerateOtp} className="space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-bold text-gray-300 mb-1">کسٹمر کا موبائل نمبر:</label>
-                      <input
-                        type="tel"
-                        value={otpPhone}
-                        onChange={(e) => setOtpPhone(e.target.value)}
-                        placeholder="03001234567"
-                        dir="ltr"
-                        className="w-full py-2.5 px-3 rounded-xl bg-white text-black font-bold text-sm font-mono outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-gray-300 mb-1">کسٹمر کی ڈیوائس آئی ڈی:</label>
-                      <input
-                        type="text"
-                        value={otpDevice}
-                        onChange={(e) => setOtpDevice(e.target.value)}
-                        placeholder="1234"
-                        dir="ltr"
-                        className="w-full py-2.5 px-3 rounded-xl bg-white text-black font-bold text-sm font-mono text-center outline-none"
-                      />
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    className="w-full py-3 bg-gradient-to-r from-[#ffd700] to-[#b8860b] text-black font-black rounded-xl shadow cursor-pointer"
-                  >
-                    ⚡ ان لاک کوپن کوڈ بنائیں
-                  </button>
-                </form>
-
-                {generatedOtp && (
-                  <div className="bg-emerald-950/70 border-2 border-[#00ffcc] rounded-2xl p-4 text-center space-y-3">
-                    <div className="text-3xl font-black font-mono text-[#00ffcc] tracking-widest">
-                      {generatedOtp}
-                    </div>
-                    <div className="flex justify-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleCopy(generatedOtp)}
-                        className="px-4 py-2 bg-gray-800 text-white rounded-xl text-xs font-bold flex items-center gap-1 cursor-pointer"
-                      >
-                        {copiedCode === generatedOtp ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-                        <span>کاپی</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleSendWhatsAppOtp(otpPhone, generatedOtp)}
-                        className="px-4 py-2 bg-emerald-600 text-white rounded-xl text-xs font-bold flex items-center gap-1 cursor-pointer"
-                      >
-                        <MessageCircle className="w-4 h-4 fill-current" />
-                        <span>واٹس ایپ بھیجیں</span>
-                      </button>
-                    </div>
+                {activeView !== 'blacklist' && (
+                  <div className="relative">
+                    <input
+                      type="text"
+                      value={searchTerm}
+                      onChange={(e) => setSearchTerm(e.target.value)}
+                      placeholder="نام، موبائل نمبر یا ڈیوائس آئی ڈی تلاش کریں..."
+                      className="w-full py-2.5 pr-9 pl-3 rounded-xl bg-white text-black font-bold text-xs outline-none"
+                    />
+                    <Search className="w-4 h-4 text-gray-500 absolute right-3 top-3" />
                   </div>
                 )}
               </div>
             )}
 
-            {/* ACTIVE KPI VIEW HEADER & SEARCH */}
-            <div className="bg-black/45 border border-white/15 rounded-2xl p-3 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-xs sm:text-sm font-black text-[#ffd700]">
-                  {viewTitleMap[activeView]}
-                </h2>
-                <span className="text-[11px] font-mono text-gray-300">
-                  {activeView === 'blacklist'
-                    ? `${cloudBlacklist.length} بلاک اندراجات`
-                    : `${filteredCustomers.length} ریکارڈز`}
-                </span>
-              </div>
+            {/* OTP COUPON GENERATOR VIEW (WhatsApp Auto-Paste + Manual Generator + Old Code Lookup) */}
+            {activeView === 'generator' && (() => {
+              let localSavedUsers: RegisteredUser[] = [];
+              try {
+                const rawLocal = localStorage.getItem('registered_users');
+                const parsed = rawLocal ? JSON.parse(rawLocal) : [];
+                if (Array.isArray(parsed)) localSavedUsers = parsed;
+              } catch {
+                localSavedUsers = [];
+              }
 
-              {activeView !== 'blacklist' && (
-                <div className="relative">
-                  <input
-                    type="text"
-                    value={searchTerm}
-                    onChange={(e) => setSearchTerm(e.target.value)}
-                    placeholder="نام، موبائل نمبر یا ڈیوائس آئی ڈی تلاش کریں..."
-                    className="w-full py-2.5 pr-9 pl-3 rounded-xl bg-white text-black font-bold text-xs outline-none"
-                  />
-                  <Search className="w-4 h-4 text-gray-500 absolute right-3 top-3" />
+              const combinedDirectory: RegisteredUser[] = [
+                ...customers,
+                ...localSavedUsers.filter(
+                  (lu) =>
+                    !customers.some(
+                      (cu) =>
+                        cu.deviceId === lu.deviceId &&
+                        cleanDigits(cu.phone).slice(-10) === cleanDigits(lu.phone).slice(-10)
+                    )
+                ),
+              ];
+
+              const lookupQuery = oldCodeQuery.trim();
+              const lookupDigits = cleanDigits(lookupQuery);
+              const oldCodeMatches = lookupQuery
+                ? combinedDirectory.filter((u) => {
+                    const uDigits = cleanDigits(u.phone);
+                    return (
+                      (lookupDigits.length > 0 && uDigits.includes(lookupDigits)) ||
+                      u.phone.toLowerCase().includes(lookupQuery.toLowerCase()) ||
+                      u.name.toLowerCase().includes(lookupQuery.toLowerCase()) ||
+                      u.deviceId.toLowerCase().includes(lookupQuery.toLowerCase())
+                    );
+                  })
+                : [];
+
+              return (
+                <div className="space-y-4">
+                  {/* 1. WhatsApp Message Auto-Paste Box */}
+                  <div className="bg-black/55 border-2 border-[#ffd700]/60 rounded-2xl p-4 space-y-3 shadow-xl">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm sm:text-base font-black text-[#ffd700] flex items-center gap-2">
+                        <Clipboard className="w-4 h-4 shrink-0" />
+                        <span>واٹس ایپ میسج پیسٹ کریں (فوری آٹو کوڈ)</span>
+                      </h3>
+                    </div>
+
+                    <p className="text-xs text-gray-200 leading-relaxed">
+                      واٹس ایپ سے میسج کاپی کر کے یہاں پیسٹ کریں — نام، نمبر اور ڈیوائس آئی ڈی خودکار اٹھ کر کوڈ بن جائے گا اور لسٹڈ ڈائریکٹری میں آ جائے گا۔
+                    </p>
+
+                    <button
+                      type="button"
+                      onClick={handleDirectClipboardPaste}
+                      disabled={isSavingOtpUser}
+                      className="w-full sm:w-auto px-5 py-2.5 bg-gradient-to-r from-[#ffd700] to-[#eab308] hover:from-[#ffe040] hover:to-[#facc15] text-black font-black text-xs sm:text-sm rounded-xl shadow flex items-center justify-center gap-2 cursor-pointer transition active:scale-95"
+                    >
+                      <Clipboard className="w-4 h-4" />
+                      <span>ڈائریکٹ پیسٹ کریں</span>
+                    </button>
+
+                    <textarea
+                      rows={4}
+                      value={waPasteText}
+                      onChange={(e) => void processWhatsAppPaste(e.target.value)}
+                      placeholder={'واٹس ایپ میسج یہاں پیسٹ کریں، مثلاً:\nنام: Qudrat ullah Khan\nنمبر: 03329106002\nڈیوائس آئی ڈی: 2861'}
+                      className="w-full p-3 rounded-xl bg-black/70 border border-emerald-500/40 focus:border-[#00ffcc] text-white text-xs sm:text-sm font-mono outline-none resize-y leading-relaxed placeholder:text-gray-400"
+                    />
+                  </div>
+
+                  {/* 2. Unlock Coupon Code Display Box */}
+                  <div className="bg-black/55 border-2 border-[#00ffcc]/50 rounded-2xl p-4 text-center space-y-3 shadow-xl">
+                    {generatedOtp ? (
+                      <>
+                        <div className="text-xs font-black text-emerald-300 flex items-center justify-center gap-1.5">
+                          <UserCheck className="w-4 h-4 text-[#00ffcc]" />
+                          <span>
+                            {otpName.trim() ? `${otpName.trim()} • ` : ''}
+                            {otpPhone.trim()} (ID: {otpDevice.trim()})
+                          </span>
+                        </div>
+                        <div className="text-3xl font-black font-mono text-[#00ffcc] tracking-widest bg-black/70 py-2.5 px-6 rounded-xl inline-block border border-[#00ffcc]/40">
+                          {generatedOtp}
+                        </div>
+                        <div className="flex flex-wrap justify-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(generatedOtp)}
+                            className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer"
+                          >
+                            {copiedCode === generatedOtp ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                            <span>{copiedCode === generatedOtp ? 'کاپی ہو گیا!' : 'کوڈ کاپی کریں'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSendWhatsAppOtp(otpPhone, generatedOtp, otpName || 'محترم گاہک')}
+                            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <MessageCircle className="w-4 h-4 fill-current" />
+                            <span>واٹس ایپ بھیجیں</span>
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="py-2 space-y-1">
+                        <div className="text-sm font-black text-white">ان لاک کوپن کوڈ یہاں ظاہر ہوگا</div>
+                        <p className="text-xs text-gray-300 leading-relaxed">
+                          واٹس ایپ میسج پیسٹ کرتے ہی کوپن کوڈ خودکار یہاں آ جائے گا اور کسٹمر لسٹ میں محفوظ ہو جائے گا۔
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 3. Manual Unlock Code Generator */}
+                  <div className="bg-black/55 border-2 border-[#ffd700]/60 rounded-2xl p-4 space-y-3 shadow-xl">
+                    <div className="flex items-center gap-2 text-sm sm:text-base font-black text-[#ffd700]">
+                      <KeyRound className="w-4 h-4" />
+                      <span>دستی ان لاک کوڈ بنائیں</span>
+                    </div>
+                    <p className="text-xs text-gray-300">
+                      نام، موبائل نمبر اور 4 ہندسوں کی ڈیوائس آئی ڈی دستی درج کر کے بھی کوڈ بنا سکتے ہیں۔
+                    </p>
+
+                    <form onSubmit={handleGenerateOtp} className="space-y-3">
+                      <div>
+                        <label className="block text-xs font-black text-[#ffd700] mb-1">
+                          کسٹمر کا نام (اختیاری)
+                        </label>
+                        <input
+                          type="text"
+                          value={otpName}
+                          onChange={(e) => setOtpName(e.target.value)}
+                          placeholder="مثلاً: حاجی محمد اسلم"
+                          className="w-full py-2.5 px-3 rounded-xl bg-black/70 border border-emerald-500/40 focus:border-[#ffd700] text-white font-bold text-sm outline-none placeholder:text-gray-400"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-black text-[#ffd700] mb-1">
+                          کسٹمر کا موبائل نمبر *
+                        </label>
+                        <input
+                          type="tel"
+                          value={otpPhone}
+                          onChange={(e) => setOtpPhone(e.target.value)}
+                          placeholder="03001234567"
+                          dir="ltr"
+                          className="w-full py-2.5 px-3 rounded-xl bg-black/70 border border-emerald-500/40 focus:border-[#ffd700] text-white font-bold text-sm font-mono text-center outline-none placeholder:text-gray-400"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-black text-[#ffd700] mb-1">
+                          4 ہندسوں کی ڈیوائس آئی ڈی *
+                        </label>
+                        <input
+                          type="text"
+                          value={otpDevice}
+                          onChange={(e) => setOtpDevice(e.target.value)}
+                          placeholder="1234"
+                          dir="ltr"
+                          className="w-full py-2.5 px-3 rounded-xl bg-black/70 border border-emerald-500/40 focus:border-[#ffd700] text-white font-bold text-sm font-mono text-center outline-none placeholder:text-gray-400"
+                        />
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={isSavingOtpUser}
+                        className="w-full py-3 bg-gradient-to-r from-[#ffd700] to-[#eab308] hover:from-[#ffe040] hover:to-[#facc15] text-black font-black text-sm rounded-xl shadow cursor-pointer flex items-center justify-center gap-2 transition active:scale-95"
+                      >
+                        {isSavingOtpUser ? (
+                          <RefreshCw className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Zap className="w-4 h-4" />
+                        )}
+                        <span>{isSavingOtpUser ? 'محفوظ ہو رہا ہے...' : 'کوڈ بنائیں اور محفوظ کریں'}</span>
+                      </button>
+                    </form>
+                  </div>
+
+                  {/* 4. Old Code Lookup by Mobile Number */}
+                  <div className="bg-black/55 border-2 border-emerald-500/50 rounded-2xl p-4 space-y-3 shadow-xl">
+                    <div className="flex items-center gap-2 text-sm sm:text-base font-black text-[#00ffcc]">
+                      <Search className="w-4 h-4" />
+                      <span>پرانا کوڈ تلاش کریں (موبائل نمبر)</span>
+                    </div>
+                    <p className="text-xs text-gray-300">
+                      محفوظ شدہ کسٹمرز (Cloud Directory و مقامی ریکارڈ) سے فوری پرانا کوڈ نکالیں۔
+                    </p>
+
+                    <div className="relative">
+                      <input
+                        type="tel"
+                        value={oldCodeQuery}
+                        onChange={(e) => setOldCodeQuery(e.target.value)}
+                        placeholder="03XXXXXXXXX پرانا کوڈ تلاش کریں"
+                        dir="ltr"
+                        className="w-full py-2.5 px-4 rounded-xl bg-black/70 border border-emerald-500/50 focus:border-[#00ffcc] text-white font-bold text-sm font-mono text-center outline-none placeholder:text-gray-400"
+                      />
+                    </div>
+
+                    {lookupQuery && (
+                      oldCodeMatches.length === 0 ? (
+                        <div className="text-center py-4 text-xs text-gray-400 font-bold bg-black/40 rounded-xl border border-white/10">
+                          اس نمبر کا کوئی پرانا محفوظ شدہ کوڈ نہیں ملا۔
+                        </div>
+                      ) : (
+                        <div className="space-y-2 max-h-64 overflow-y-auto">
+                          {oldCodeMatches.map((match, idx) => {
+                            const code = match.couponCode || calculateExpectedOtp(match.phone, match.deviceId);
+                            return (
+                              <div
+                                key={match.id || `${match.phone}_${match.deviceId}_${idx}`}
+                                className="p-3 rounded-xl bg-emerald-950/50 border border-[#00ffcc]/40 flex flex-wrap items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="space-y-0.5 min-w-0">
+                                  <div className="font-black text-[#ffd700]">{match.name}</div>
+                                  <div className="text-gray-200 font-mono" dir="ltr">
+                                    {match.phone} • ID: <span className="text-[#00ffcc]">{match.deviceId}</span>
+                                  </div>
+                                  <div className="text-[11px] text-gray-300">
+                                    پرانا کوڈ: <span className="font-mono font-black text-sm text-[#00ffcc]">{code}</span>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopy(code)}
+                                    className="px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-white rounded-lg font-bold flex items-center gap-1 cursor-pointer"
+                                  >
+                                    {copiedCode === code ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                                    <span>کاپی</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSendWhatsAppOtp(match.phone, code, match.name)}
+                                    className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg font-bold flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <MessageCircle className="w-3.5 h-3.5 fill-current" />
+                                    <span>واٹس ایپ</span>
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )
+                    )}
+                  </div>
                 </div>
-              )}
-            </div>
+              );
+            })()}
 
             {/* BLACKLIST MANAGEMENT VIEW (Triggered by clicking Blacklist KPI card) */}
             {activeView === 'blacklist' && (
@@ -1244,7 +1541,7 @@ export default function AdminDashboardApp() {
             )}
 
             {/* FILTERED CUSTOMERS LIST */}
-            {filteredCustomers.length === 0 ? (
+            {activeView !== 'generator' && (filteredCustomers.length === 0 ? (
               activeView !== 'blacklist' && (
                 <div className="bg-black/40 border border-white/10 rounded-2xl p-8 text-center text-xs text-gray-400 font-bold">
                   اس فہرست میں فی الحال کوئی کسٹمر موجود نہیں ہے۔
@@ -1384,7 +1681,7 @@ export default function AdminDashboardApp() {
                   );
                 })}
               </div>
-            )}
+            ))}
           </div>
         )}
       </div>

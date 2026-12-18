@@ -1,8 +1,41 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
+
+function stripMainPwaTags(html: string): string {
+  return html
+    .replace(/<link\s+rel="manifest"\s+href="\.\/manifest\.webmanifest"[^>]*>/gi, '')
+    .replace(/<script\s+id="vite-plugin-pwa:register-sw"[^>]*><\/script>/gi, '');
+}
+
+function isolateAdminHtmlPlugin(): import('vite').Plugin {
+  return {
+    name: 'isolate-admin-html-pwa',
+    enforce: 'post',
+    transformIndexHtml: {
+      order: 'post',
+      handler(html, ctx) {
+        if (ctx.filename.endsWith('admin.html')) {
+          return stripMainPwaTags(html);
+        }
+        return html;
+      },
+    },
+    closeBundle() {
+      const distAdminPath = path.resolve(__dirname, 'dist', 'admin.html');
+      if (fs.existsSync(distAdminPath)) {
+        const raw = fs.readFileSync(distAdminPath, 'utf-8');
+        const cleaned = stripMainPwaTags(raw);
+        if (cleaned !== raw) {
+          fs.writeFileSync(distAdminPath, cleaned, 'utf-8');
+        }
+      }
+    },
+  };
+}
 
 export default defineConfig(() => {
   return {
@@ -12,6 +45,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        injectRegister: null,
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'blacklist.json'],
         manifest: {
           id: './',
@@ -53,11 +87,13 @@ export default defineConfig(() => {
             '**/admin-sw.js',
             '**/admin-manifest.webmanifest',
             '**/firebase-applet-config.json',
+            '**/assets/aistudio/**',
           ],
           navigateFallbackDenylist: [
             /\/blacklist\.json/,
             /\/admin-blacklist\.html/,
-            /\/admin\.html/,
+            /\/admin(\.html)?(\?.*)?$/i,
+            /\/admin\//i,
             /\/admin-manifest\.webmanifest/,
             /\/admin-sw\.js/,
             /\/firebase-applet-config\.json/,
@@ -112,6 +148,7 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
+      isolateAdminHtmlPlugin(),
     ],
     build: {
       rollupOptions: {

@@ -440,3 +440,93 @@ export function computeSectionSubtotal(
   return 0;
 }
 
+export interface ParsedWhatsAppRegistration {
+  name: string;
+  phone: string;
+  deviceId: string;
+}
+
+/**
+ * Extracts customer name, phone number, and 4-digit Device ID from pasted WhatsApp messages.
+ */
+export function parseWhatsAppRegistrationText(rawText: string): ParsedWhatsAppRegistration {
+  const text = (rawText || '').replace(/\r/g, '').trim();
+  if (!text) {
+    return { name: '', phone: '', deviceId: '' };
+  }
+
+  let name = '';
+  let phone = '';
+  let deviceId = '';
+
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+
+  for (const line of lines) {
+    const nameMatch = line.match(/^(?:کسٹمر\s*کا\s*)?(?:نام|Name)\s*[:：\-]\s*(.+)$/i);
+    if (nameMatch && !name) {
+      name = nameMatch[1].trim();
+      continue;
+    }
+
+    const phoneMatch = line.match(
+      /^(?:کسٹمر\s*کا\s*)?(?:موبائل\s*نمبر|موبائل|فون|نمبر|Phone|Mobile|Tel)\s*[:：\-]\s*([+0-9\s\-]{7,24})$/i
+    );
+    if (phoneMatch && !phone) {
+      const digits = cleanDigits(phoneMatch[1]);
+      if (digits.startsWith('923') && digits.length === 12) {
+        phone = '0' + digits.slice(2);
+      } else {
+        phone = digits || phoneMatch[1].trim();
+      }
+      continue;
+    }
+
+    const deviceMatch = line.match(
+      /^(?:ڈیوائس\s*آئی\s*ڈی|ڈیوائس\s*نمبر|ڈیوائس|آئی\s*ڈی|Device\s*ID|DeviceID|Device)\s*[:：\-]\s*([A-Za-z0-9_\-]{2,16})$/i
+    );
+    if (deviceMatch && !deviceId) {
+      deviceId = deviceMatch[1].trim();
+      continue;
+    }
+  }
+
+  // Fallback inline label matches if message was on one line
+  if (!name) {
+    const inlineName = text.match(/(?:نام|Name)\s*[:：\-]\s*([^\n\r]+)/i);
+    if (inlineName) {
+      name = inlineName[1].split(/(?:نمبر|موبائل|فون|ڈیوائس|Phone|Mobile|Device)/i)[0].trim();
+    }
+  }
+
+  if (!phone) {
+    const inlinePhone = text.match(/(?:\+?92[\s\-]?3\d{2}[\s\-]?\d{7}|03\d{2}[\s\-]?\d{7})/);
+    if (inlinePhone) {
+      const digits = cleanDigits(inlinePhone[0]);
+      phone = digits.startsWith('923') && digits.length === 12 ? '0' + digits.slice(2) : digits;
+    }
+  }
+
+  if (!deviceId) {
+    const inlineDevice = text.match(
+      /(?:ڈیوائس\s*آئی\s*ڈی|ڈیوائس|Device\s*ID|DeviceID|ID)\s*[:：\-]?\s*([A-Za-z0-9_\-]{3,12})/i
+    );
+    if (inlineDevice) {
+      deviceId = inlineDevice[1].trim();
+    } else {
+      // Look for standalone 4-digit code not inside phone digits
+      const strippedPhone = phone ? text.replace(phone, ' ') : text;
+      const fourDigitMatch = strippedPhone.match(/\b(\d{4})\b/);
+      if (fourDigitMatch && fourDigitMatch[1] !== '5050') {
+        deviceId = fourDigitMatch[1];
+      }
+    }
+  }
+
+  return {
+    name: name.slice(0, 100),
+    phone: phone.slice(0, 25),
+    deviceId: deviceId.slice(0, 32),
+  };
+}
+
+

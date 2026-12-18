@@ -16,9 +16,13 @@ import {
   Clock,
   LogOut,
   RefreshCw,
+  Clipboard,
+  Search,
+  Zap,
 } from 'lucide-react';
 import {
   calculateExpectedOtp,
+  cleanDigits,
   getBlacklist,
   blockItem,
   unblockItem,
@@ -27,10 +31,12 @@ import {
   formatWhatsAppPhone,
   openExternalUrl,
   getShareableAppUrl,
+  parseWhatsAppRegistrationText,
 } from '../utils/calculator';
 import { auth, getFirebaseProjectId } from '../firebase';
 import {
   ADMIN_EMAIL,
+  adminSaveCustomerRegistration,
   adminSetBlacklistKey,
   adminToggleUserAccess,
   CloudBlacklistRecord,
@@ -70,9 +76,13 @@ export const AdminPanelModal: React.FC<Props> = ({
   const [activeView, setActiveView] = useState<ModalView>('all');
 
   // Generator inputs
+  const [waPasteText, setWaPasteText] = useState('');
+  const [targetName, setTargetName] = useState('');
   const [targetPhone, setTargetPhone] = useState('');
   const [targetDevice, setTargetDevice] = useState('');
   const [generatedCode, setGeneratedCode] = useState('');
+  const [isSavingCode, setIsSavingCode] = useState(false);
+  const [oldCodeSearch, setOldCodeSearch] = useState('');
   const [copied, setCopied] = useState(false);
 
   // Blacklist state
@@ -153,11 +163,63 @@ export const AdminPanelModal: React.FC<Props> = ({
   };
 
   const handleOpenDedicatedAdminApp = () => {
-    const base = getShareableAppUrl().replace(/\/+$/, '');
+    const base =
+      typeof window !== 'undefined' && window.location.origin
+        ? window.location.origin.replace(/\/+$/, '')
+        : getShareableAppUrl().replace(/\/+$/, '');
     openExternalUrl(`${base}/admin.html`);
   };
 
-  const handleGenerateCode = (e: React.FormEvent) => {
+  const saveModalGeneratedUser = async (custName: string, phone: string, devId: string, code: string) => {
+    setIsSavingCode(true);
+    try {
+      await adminSaveCustomerRegistration({
+        name: custName.trim(),
+        phone: phone.trim(),
+        deviceId: devId.trim(),
+        couponCode: code,
+      });
+      setStatusMessage(`✅ کوڈ (${code}) بن گیا اور کسٹمر لسٹ میں محفوظ ہو گیا!`);
+      setTimeout(() => setStatusMessage(''), 3500);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'محفوظ کرنے میں مسئلہ');
+    } finally {
+      setIsSavingCode(false);
+    }
+  };
+
+  const handleModalWhatsAppPaste = async (rawText: string) => {
+    setWaPasteText(rawText);
+    const parsed = parseWhatsAppRegistrationText(rawText);
+    if (parsed.name) setTargetName(parsed.name);
+    if (parsed.phone) setTargetPhone(parsed.phone);
+    if (parsed.deviceId) setTargetDevice(parsed.deviceId);
+
+    if (cleanDigits(parsed.phone).length >= 5 && parsed.deviceId.trim().length >= 2) {
+      const code = calculateExpectedOtp(parsed.phone, parsed.deviceId);
+      setGeneratedCode(code);
+      await saveModalGeneratedUser(parsed.name, parsed.phone, parsed.deviceId, code);
+    }
+  };
+
+  const handleDirectModalPaste = async () => {
+    try {
+      if (!navigator.clipboard?.readText) {
+        setStatusMessage('⚠️ نیچے باکس میں دبا کر Paste کریں۔');
+        return;
+      }
+      const text = await navigator.clipboard.readText();
+      if (!text.trim()) {
+        setStatusMessage('⚠️ کلپ بورڈ خالی ہے۔');
+        return;
+      }
+      await handleModalWhatsAppPaste(text);
+    } catch {
+      setStatusMessage('⚠️ براہ کرم نیچے باکس میں دبا کر Paste کریں۔');
+    }
+  };
+
+  const handleGenerateCode = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!targetPhone.trim() || !targetDevice.trim()) {
       setStatusMessage('⚠️ براہ کرم موبائل نمبر اور ڈیوائس آئی ڈی دونوں درج کریں۔');
@@ -166,6 +228,7 @@ export const AdminPanelModal: React.FC<Props> = ({
     }
     const code = calculateExpectedOtp(targetPhone.trim(), targetDevice.trim());
     setGeneratedCode(code);
+    await saveModalGeneratedUser(targetName, targetPhone, targetDevice, code);
   };
 
   const handleCopyCode = () => {
@@ -695,74 +758,165 @@ export const AdminPanelModal: React.FC<Props> = ({
             )}
 
             {/* COUPON GENERATOR VIEW */}
-            {activeView === 'generator' && (
-              <div className="space-y-4">
-                <form onSubmit={handleGenerateCode} className="space-y-3 bg-black/40 p-4 rounded-xl border border-gray-700">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-semibold text-gray-300 mb-1">
-                        کسٹمر کا موبائل نمبر:
-                      </label>
-                      <input
-                        type="tel"
-                        value={targetPhone}
-                        onChange={(e) => setTargetPhone(e.target.value)}
-                        placeholder="03001234567"
-                        dir="ltr"
-                        className="w-full py-2.5 px-3 rounded-lg bg-white text-black font-bold text-sm text-right font-mono border border-gray-400 outline-none"
-                      />
-                    </div>
+            {activeView === 'generator' && (() => {
+              const query = oldCodeSearch.trim();
+              const qDigits = cleanDigits(query);
+              const oldMatches = query
+                ? combinedUsers.filter(
+                    (u) =>
+                      (qDigits.length > 0 && cleanDigits(u.phone).includes(qDigits)) ||
+                      u.phone.toLowerCase().includes(query.toLowerCase()) ||
+                      u.name.toLowerCase().includes(query.toLowerCase()) ||
+                      u.deviceId.toLowerCase().includes(query.toLowerCase())
+                  )
+                : [];
 
+              return (
+                <div className="space-y-4 max-h-[65vh] overflow-y-auto pr-1">
+                  <div className="bg-black/40 p-3.5 rounded-xl border border-[#ffd700]/40 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-black text-[#ffd700] flex items-center gap-1.5">
+                        <Clipboard className="w-4 h-4" />
+                        واٹس ایپ میسج پیسٹ کریں (فوری آٹو کوڈ)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleDirectModalPaste}
+                        className="px-3 py-1.5 bg-[#ffd700] text-black font-black text-[11px] rounded-lg cursor-pointer"
+                      >
+                        ڈائریکٹ پیسٹ کریں
+                      </button>
+                    </div>
+                    <textarea
+                      rows={3}
+                      value={waPasteText}
+                      onChange={(e) => void handleModalWhatsAppPaste(e.target.value)}
+                      placeholder={'نام: Qudrat ullah Khan\nنمبر: 03329106002\nڈیوائس آئی ڈی: 2861'}
+                      className="w-full p-2.5 rounded-lg bg-black/70 border border-gray-600 text-white font-mono text-xs outline-none"
+                    />
+                  </div>
+
+                  {generatedCode && (
+                    <div className="bg-gradient-to-r from-emerald-950 to-black border-2 border-[#00ffcc] p-4 rounded-xl text-center space-y-3">
+                      <div className="text-3xl font-black text-[#00ffcc] font-mono tracking-widest bg-black/60 py-2 px-4 rounded-lg inline-block border border-[#00ffcc]/40">
+                        {generatedCode}
+                      </div>
+
+                      <div className="flex items-center justify-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={handleCopyCode}
+                          className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                          <span>{copied ? 'کاپی ہوگیا!' : 'کوڈ کاپی'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleSendWhatsAppToCustomer(targetPhone, generatedCode, targetName || 'محترم گاہک')}
+                          className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5 fill-current" />
+                          <span>واٹس ایپ بھیجیں</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <form onSubmit={handleGenerateCode} className="space-y-3 bg-black/40 p-4 rounded-xl border border-gray-700">
                     <div>
                       <label className="block text-xs font-semibold text-gray-300 mb-1">
-                        کسٹمر کی ڈیوائس آئی ڈی:
+                        کسٹمر کا نام (اختیاری):
                       </label>
                       <input
                         type="text"
-                        value={targetDevice}
-                        onChange={(e) => setTargetDevice(e.target.value)}
-                        placeholder="1234"
-                        dir="ltr"
-                        className="w-full py-2.5 px-3 rounded-lg bg-white text-black font-bold text-sm text-center font-mono border border-gray-400 outline-none"
+                        value={targetName}
+                        onChange={(e) => setTargetName(e.target.value)}
+                        placeholder="مثلاً: حاجی محمد اسلم"
+                        className="w-full py-2 px-3 rounded-lg bg-white text-black font-bold text-sm border border-gray-400 outline-none"
                       />
                     </div>
-                  </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-gray-300 mb-1">
+                          کسٹمر کا موبائل نمبر *:
+                        </label>
+                        <input
+                          type="tel"
+                          value={targetPhone}
+                          onChange={(e) => setTargetPhone(e.target.value)}
+                          placeholder="03001234567"
+                          dir="ltr"
+                          className="w-full py-2.5 px-3 rounded-lg bg-white text-black font-bold text-sm text-right font-mono border border-gray-400 outline-none"
+                        />
+                      </div>
 
-                  <button
-                    type="submit"
-                    className="w-full py-2.5 bg-gradient-to-r from-[#ffd700] to-[#b8860b] hover:from-[#ffe040] hover:to-[#c59210] text-black font-extrabold rounded-lg text-sm shadow transition cursor-pointer"
-                  >
-                    ⚡ ان لاک کوپن کوڈ بنائیں
-                  </button>
-                </form>
-
-                {generatedCode && (
-                  <div className="bg-gradient-to-r from-emerald-950 to-black border-2 border-[#00ffcc] p-4 rounded-xl text-center space-y-3">
-                    <div className="text-3xl font-black text-[#00ffcc] font-mono tracking-widest bg-black/60 py-2 px-4 rounded-lg inline-block border border-[#00ffcc]/40">
-                      {generatedCode}
+                      <div>
+                        <label className="block text-xs font-semibold text-gray-300 mb-1">
+                          4 ہندسوں کی ڈیوائس آئی ڈی *:
+                        </label>
+                        <input
+                          type="text"
+                          value={targetDevice}
+                          onChange={(e) => setTargetDevice(e.target.value)}
+                          placeholder="1234"
+                          dir="ltr"
+                          className="w-full py-2.5 px-3 rounded-lg bg-white text-black font-bold text-sm text-center font-mono border border-gray-400 outline-none"
+                        />
+                      </div>
                     </div>
 
-                    <div className="flex items-center justify-center gap-2 pt-1">
-                      <button
-                        onClick={handleCopyCode}
-                        className="px-4 py-2 bg-gray-800 hover:bg-gray-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                      >
-                        {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                        <span>{copied ? 'کاپی ہوگیا!' : 'کوڈ کاپی'}</span>
-                      </button>
+                    <button
+                      type="submit"
+                      disabled={isSavingCode}
+                      className="w-full py-2.5 bg-gradient-to-r from-[#ffd700] to-[#b8860b] hover:from-[#ffe040] hover:to-[#c59210] text-black font-extrabold rounded-lg text-sm shadow transition cursor-pointer flex items-center justify-center gap-1.5"
+                    >
+                      <Zap className="w-4 h-4" />
+                      <span>{isSavingCode ? 'محفوظ ہو رہا ہے...' : 'کوڈ بنائیں اور محفوظ کریں'}</span>
+                    </button>
+                  </form>
 
-                      <button
-                        onClick={() => handleSendWhatsAppToCustomer(targetPhone, generatedCode)}
-                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <MessageCircle className="w-3.5 h-3.5 fill-current" />
-                        <span>واٹس ایپ بھیجیں</span>
-                      </button>
+                  <div className="bg-black/40 p-3.5 rounded-xl border border-emerald-500/40 space-y-2.5">
+                    <div className="text-xs font-black text-[#00ffcc] flex items-center gap-1.5">
+                      <Search className="w-4 h-4" />
+                      <span>پرانا کوڈ تلاش کریں (موبائل نمبر)</span>
                     </div>
+                    <input
+                      type="tel"
+                      value={oldCodeSearch}
+                      onChange={(e) => setOldCodeSearch(e.target.value)}
+                      placeholder="03XXXXXXXXX"
+                      dir="ltr"
+                      className="w-full py-2 px-3 rounded-lg bg-white text-black font-bold text-xs font-mono text-center outline-none"
+                    />
+                    {query && (
+                      oldMatches.length === 0 ? (
+                        <div className="text-center py-2 text-[11px] text-gray-400">کوئی پرانا کوڈ نہیں ملا۔</div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {oldMatches.map((m, idx) => (
+                            <div key={m.id || idx} className="p-2 rounded-lg bg-emerald-950/50 border border-[#00ffcc]/30 flex items-center justify-between gap-2 text-xs">
+                              <div>
+                                <div className="font-bold text-[#ffd700]">{m.name}</div>
+                                <div className="font-mono text-[11px] text-gray-300" dir="ltr">{m.phone} • {m.couponCode}</div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleSendWhatsAppToCustomer(m.phone, m.couponCode, m.name)}
+                                className="px-2.5 py-1 bg-emerald-600 text-white rounded text-[11px] font-bold cursor-pointer"
+                              >
+                                واٹس ایپ
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )
+                    )}
                   </div>
-                )}
-              </div>
-            )}
+                </div>
+              );
+            })()}
           </div>
         )}
 

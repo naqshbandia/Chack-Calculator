@@ -594,6 +594,64 @@ export async function adminDeleteRegistration(regId: string): Promise<void> {
   }
 }
 
+export async function adminSaveCustomerRegistration(params: {
+  name?: string;
+  phone: string;
+  deviceId: string;
+  couponCode?: string;
+}): Promise<{ regId: string; couponCode: string; isNew: boolean }> {
+  const safePhone = params.phone.trim().slice(0, 25);
+  const cleanDev = sanitizeRuleId(params.deviceId).slice(0, 32);
+  if (safePhone.length < 5) {
+    throw new Error('درست موبائل نمبر درج کریں (کم از کم 5 ہندسے)۔');
+  }
+  if (cleanDev.length < 2) {
+    throw new Error('درست ڈیوائس آئی ڈی درج کریں (کم از کم 2 حروف/ہندسے)۔');
+  }
+
+  const safeName = (params.name || '').trim().slice(0, 100) || `کسٹمر (${safePhone})`;
+  const code = (params.couponCode || calculateExpectedOtp(safePhone, cleanDev)).trim().slice(0, 32);
+  const regId = getRegistrationDocId(safePhone, cleanDev);
+  const path = `registrations/${regId}`;
+  const ref = doc(db, 'registrations', regId);
+
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const existingData = snap.data() as Record<string, unknown>;
+      const currentStatus = String(existingData.status || 'pending');
+      const nextStatus: CloudRegistrationStatus =
+        currentStatus === 'blocked' ? 'blocked' : 'verified';
+      await updateDoc(ref, {
+        name: safeName,
+        phone: safePhone,
+        deviceId: cleanDev,
+        couponCode: code,
+        status: nextStatus,
+        updatedAt: serverTimestamp(),
+      });
+      return { regId, couponCode: code, isNew: false };
+    }
+
+    await setDoc(ref, {
+      id: regId,
+      name: safeName,
+      phone: safePhone,
+      deviceId: cleanDev,
+      couponCode: code,
+      status: 'verified',
+      platform: detectRuntimePlatform(),
+      attempts: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return { regId, couponCode: code, isNew: true };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+    return { regId, couponCode: code, isNew: false };
+  }
+}
+
 export interface ExtraCollectionAlert {
   id: string;
   collectionName: 'orders' | 'donations' | 'feedback';
@@ -624,8 +682,8 @@ export function subscribeAdminExtraAlerts(
             const msg = data.message ? String(data.message).slice(0, 80) : '';
             const titleMap: Record<typeof colName, string> = {
               orders: `نیا آرڈر: ${name}`,
-              donations: `نیا عطیہ / ادائیگی: ${name}`,
-              feedback: `نیا فیڈبیک: ${name}`,
+              donations: `نئی فیس / ادائیگی: ${name}`,
+              feedback: `نیا پیغام / فیڈبیک: ${name}`,
             };
             onAlert({
               id: `${colName}_${change.doc.id}`,
