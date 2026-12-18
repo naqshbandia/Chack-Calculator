@@ -54,29 +54,61 @@ jobs:
             cp public/pwa-512x512.png "$dir/ic_launcher_round.png"
           done
 
-      - name: Build Debug APK with Gradle
+      - name: Build Debug APK (Chack Calculator) with Gradle
         run: |
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
           cp app/build/outputs/apk/debug/app-debug.apk ../Chack-Calculator.apk
 
-      - name: Upload APK Workflow Artifact
+      - name: Prepare & Build Admin Panel APK (AH Admin)
+        run: |
+          rm -rf dist-admin android
+          cp -r dist dist-admin
+          cp dist/admin.html dist-admin/index.html
+          cp capacitor.config.json capacitor.config.bak.json
+          node -e "require('fs').writeFileSync('capacitor.config.json', JSON.stringify({appId:'com.abuhamad.admin',appName:'AH Admin',webDir:'dist-admin',android:{allowMixedContent:true}}, null, 2))"
+          npx cap add android
+          npx cap sync android
+          rm -rf android/app/src/main/res/mipmap-anydpi-v26
+          for dir in android/app/src/main/res/mipmap-mdpi android/app/src/main/res/mipmap-hdpi android/app/src/main/res/mipmap-xhdpi android/app/src/main/res/mipmap-xxhdpi android/app/src/main/res/mipmap-xxxhdpi; do
+            mkdir -p "$dir"
+            cp public/pwa-512x512.png "$dir/ic_launcher.png"
+            cp public/pwa-512x512.png "$dir/ic_launcher_round.png"
+          done
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../AbuHamad-Admin.apk
+          cd ..
+          mv capacitor.config.bak.json capacitor.config.json
+
+      - name: Upload Customer APK Workflow Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Chack-Calculator-APK
           path: Chack-Calculator.apk
           retention-days: 90
 
-      - name: Publish APK to GitHub Release
+      - name: Upload Admin APK Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AbuHamad-Admin-APK
+          path: AbuHamad-Admin.apk
+          retention-days: 90
+
+      - name: Publish APKs to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
-          name: Chack Calculator Android APK (Latest)
+          name: Chack Calculator & Admin APKs (Latest)
           body: |
-            Abu-Hamad GRFX - Pro Chak Calculator Native Android APK.
-            Download Chack-Calculator.apk below and install on Android.
-          files: Chack-Calculator.apk
+            Abu-Hamad GRFX Native Android APKs:
+            - Chack-Calculator.apk (Customer Calculator App)
+            - AbuHamad-Admin.apk (Standalone Admin Control App)
+          files: |
+            Chack-Calculator.apk
+            AbuHamad-Admin.apk
           make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

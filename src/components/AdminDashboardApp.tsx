@@ -27,7 +27,13 @@ import {
   adminSetBlacklistKey,
   adminToggleUserAccess,
   CloudBlacklistRecord,
+  detectRuntimePlatform,
+  isAdminEmailPendingVerification,
   isAuthorizedAdminUser,
+  reloadCurrentAdminUser,
+  resendAdminVerificationEmail,
+  sendAdminPasswordSetupEmail,
+  signInAdminWithEmail,
   signInAdminWithGoogle,
   signOutAdmin,
   subscribeAllRegistrations,
@@ -61,7 +67,11 @@ export default function AdminDashboardApp() {
   });
   const [pinInput, setPinInput] = useState('');
   const [authError, setAuthError] = useState('');
+  const [authNotice, setAuthNotice] = useState('');
   const [isSigningIn, setIsSigningIn] = useState(false);
+  const [emailPassword, setEmailPassword] = useState('');
+  const [isCreateAccountMode, setIsCreateAccountMode] = useState(false);
+  const isNativeApk = detectRuntimePlatform() === 'APK';
 
   const [activeTab, setActiveTab] = useState<AdminTab>('customers');
   const [filter, setFilter] = useState<CustomerFilter>('all');
@@ -152,12 +162,82 @@ export default function AdminDashboardApp() {
 
   const handleGoogleSignIn = async () => {
     setAuthError('');
+    setAuthNotice('');
     setIsSigningIn(true);
     try {
       await signInAdminWithGoogle();
       showToastMsg('✅ ایڈمن کلاؤڈ پورٹل کامیابی سے لاگ ان ہو گیا!');
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'لاگ ان میں خرابی۔');
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleEmailSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setAuthNotice('');
+    setIsSigningIn(true);
+    try {
+      const user = await signInAdminWithEmail(emailPassword, isCreateAccountMode);
+      setFirebaseUser(user);
+      if (isAuthorizedAdminUser(user)) {
+        showToastMsg('✅ ایڈمن کلاؤڈ پورٹل کامیابی سے لاگ ان ہو گیا!');
+      } else if (isAdminEmailPendingVerification(user)) {
+        setAuthNotice('تصدیقی ای میل بھیج دی گئی ہے۔ اپنی Gmail کھول کر لنک پر کلک کریں اور نیچے "تصدیق چیک کریں" دبائیں۔');
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'ای میل لاگ ان میں خرابی۔');
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleSendPasswordSetup = async () => {
+    setAuthError('');
+    setAuthNotice('');
+    setIsSigningIn(true);
+    try {
+      await sendAdminPasswordSetupEmail();
+      setAuthNotice(
+        `✅ ${ADMIN_EMAIL} پر پاس ورڈ سیٹ / ری سیٹ لنک بھیج دیا گیا ہے! Gmail سے نیا پاس ورڈ سیٹ کر کے یہاں لاگ ان کریں۔`
+      );
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'ای میل بھیجنے میں مسئلہ۔');
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleCheckEmailVerification = async () => {
+    setAuthError('');
+    setAuthNotice('');
+    setIsSigningIn(true);
+    try {
+      const refreshed = await reloadCurrentAdminUser();
+      setFirebaseUser(refreshed ? ({ ...refreshed } as User) : null);
+      if (isAuthorizedAdminUser(refreshed)) {
+        showToastMsg('✅ ای میل کی تصدیق مکمل ہو گئی!');
+      } else {
+        setAuthError('ابھی تک ای میل تصدیق نہیں ہوئی۔ Gmail ان باکس یا Spam میں لنک پر کلک کر کے دوبارہ چیک کریں۔');
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'تصدیق چیک کرنے میں مسئلہ۔');
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    setAuthError('');
+    setAuthNotice('');
+    setIsSigningIn(true);
+    try {
+      await resendAdminVerificationEmail();
+      setAuthNotice(`✅ ${ADMIN_EMAIL} پر دوبارہ تصدیقی لنک بھیج دیا گیا ہے۔`);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'لنک دوبارہ بھیجنے میں مسئلہ۔');
     } finally {
       setIsSigningIn(false);
     }
@@ -387,33 +467,126 @@ export default function AdminDashboardApp() {
         ) : !isAuthorizedGoogle ? (
           <div className="max-w-md mx-auto bg-black/60 border-2 border-[#ffd700] rounded-3xl p-6 text-center space-y-4 shadow-2xl mt-6">
             <ShieldAlert className="w-12 h-12 text-[#00ffcc] mx-auto" />
-            <h2 className="text-lg font-black text-[#ffd700]">گوگل کلاؤڈ تصدیق (مرحلہ 2)</h2>
+            <h2 className="text-lg font-black text-[#ffd700]">ایڈمن کلاؤڈ تصدیق (مرحلہ 2)</h2>
             <p className="text-xs text-gray-300 leading-relaxed">
-              لائیو کسٹمر لسٹ دیکھنے اور تمام ڈیوائسز کو ریموٹ بلاک/ان بلاک کرنے کے لیے اپنے مجاز گوگل ای میل
+              لائیو کسٹمر لسٹ دیکھنے اور تمام ڈیوائسز کو ریموٹ بلاک/ان بلاک کرنے کے لیے اپنے مجاز ایڈمن ای میل
               <span className="block font-mono text-[#00ffcc] mt-1" dir="ltr">
                 {ADMIN_EMAIL}
               </span>
               سے سائن ان کریں۔
             </p>
-            {firebaseUser && !isAuthorizedGoogle && (
+
+            {firebaseUser && !isAuthorizedGoogle && !isAdminEmailPendingVerification(firebaseUser) && (
               <div className="p-2.5 rounded-xl bg-rose-950 border border-rose-500 text-rose-200 text-xs font-bold">
                 موجودہ ای میل ({firebaseUser.email}) مجاز نہیں ہے۔ براہ کرم {ADMIN_EMAIL} منتخب کریں۔
               </div>
             )}
+
+            {authNotice && (
+              <div className="p-2.5 rounded-xl bg-emerald-950 border border-emerald-500 text-emerald-200 text-xs font-bold leading-relaxed">
+                {authNotice}
+              </div>
+            )}
+
             {authError && (
-              <div className="p-2.5 rounded-xl bg-rose-950 border border-rose-500 text-rose-200 text-xs font-bold">
+              <div className="p-2.5 rounded-xl bg-rose-950 border border-rose-500 text-rose-200 text-xs font-bold leading-relaxed">
                 {authError}
               </div>
             )}
-            <button
-              type="button"
-              onClick={handleGoogleSignIn}
-              disabled={isSigningIn}
-              className="w-full py-3.5 px-4 bg-white hover:bg-gray-100 text-black font-black text-sm rounded-xl shadow-lg flex items-center justify-center gap-2 cursor-pointer"
-            >
-              {isSigningIn ? <RefreshCw className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4 text-emerald-700" />}
-              <span>گوگل اکاؤنٹ سے سائن ان کریں</span>
-            </button>
+
+            {isAdminEmailPendingVerification(firebaseUser) ? (
+              <div className="space-y-2.5 bg-amber-950/50 border border-amber-500/50 rounded-2xl p-4">
+                <p className="text-xs text-amber-200 font-bold leading-relaxed">
+                  آپ کا ای میل اکاؤنٹ لاگ ان ہے مگر تصدیق باقی ہے۔ اپنی Gmail کھول کر تصدیقی لنک پر کلک کریں:
+                </p>
+                <button
+                  type="button"
+                  onClick={handleCheckEmailVerification}
+                  disabled={isSigningIn}
+                  className="w-full py-3 bg-[#00ffcc] text-black font-black text-xs rounded-xl cursor-pointer shadow"
+                >
+                  {isSigningIn ? 'چیک ہو رہا ہے...' : '✅ میں نے تصدیق کر دی — آگے بڑھیں'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResendVerification}
+                  disabled={isSigningIn}
+                  className="w-full py-2.5 bg-black/50 border border-amber-400/50 text-amber-200 font-bold text-xs rounded-xl cursor-pointer"
+                >
+                  دوبارہ تصدیقی لنک بھیجیں
+                </button>
+              </div>
+            ) : (
+              <>
+                {!isNativeApk && (
+                  <button
+                    type="button"
+                    onClick={handleGoogleSignIn}
+                    disabled={isSigningIn}
+                    className="w-full py-3.5 px-4 bg-white hover:bg-gray-100 text-black font-black text-sm rounded-xl shadow-lg flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    {isSigningIn ? <RefreshCw className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4 text-emerald-700" />}
+                    <span>گوگل اکاؤنٹ سے سائن ان کریں</span>
+                  </button>
+                )}
+
+                <form
+                  onSubmit={handleEmailSignIn}
+                  className="space-y-2.5 bg-black/40 border border-white/15 rounded-2xl p-3.5 text-right"
+                >
+                  <div className="text-[11px] text-[#ffd700] font-black text-center">
+                    {isNativeApk
+                      ? 'اینڈرائڈ APK ایڈمن لاگ ان (ای میل و پاس ورڈ)'
+                      : 'یا ای میل اور پاس ورڈ سے لاگ ان کریں (APK کے لیے)'}
+                  </div>
+                  <input
+                    type="email"
+                    value={ADMIN_EMAIL}
+                    readOnly
+                    dir="ltr"
+                    className="w-full py-2 px-3 rounded-xl bg-black/50 border border-white/20 text-emerald-300 font-mono text-xs text-center outline-none"
+                  />
+                  <input
+                    type="password"
+                    value={emailPassword}
+                    onChange={(e) => setEmailPassword(e.target.value)}
+                    placeholder="اپنا ایڈمن ای میل پاس ورڈ لکھیں"
+                    dir="ltr"
+                    className="w-full py-2.5 px-3 rounded-xl bg-white text-black font-bold text-xs text-center border border-[#ffd700] outline-none"
+                    required
+                  />
+                  <button
+                    type="submit"
+                    disabled={isSigningIn}
+                    className="w-full py-2.5 bg-gradient-to-r from-[#ffd700] to-[#b8860b] text-black font-black text-xs rounded-xl cursor-pointer shadow"
+                  >
+                    {isSigningIn
+                      ? 'لاگ ان ہو رہا ہے...'
+                      : isCreateAccountMode
+                        ? 'نیا اکاؤنٹ بنائیں اور لاگ ان کریں'
+                        : 'ای میل پاس ورڈ سے سائن ان کریں'}
+                  </button>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={handleSendPasswordSetup}
+                      disabled={isSigningIn}
+                      className="text-[#00ffcc] underline font-bold cursor-pointer"
+                    >
+                      پاس ورڈ سیٹ / ری سیٹ لنک بھیجیں
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsCreateAccountMode((v) => !v)}
+                      className="text-gray-300 underline font-bold cursor-pointer"
+                    >
+                      {isCreateAccountMode ? 'پہلے سے پاس ورڈ ہے' : 'پہلی بار اکاؤنٹ بنائیں'}
+                    </button>
+                  </div>
+                </form>
+              </>
+            )}
           </div>
         ) : (
           /* LIVE ADMIN WORKSPACE */

@@ -13,7 +13,15 @@ import {
   Unsubscribe,
   updateDoc,
 } from 'firebase/firestore';
-import { signInWithPopup, signOut, User } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  User,
+} from 'firebase/auth';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
 import { CloudRegistrationStatus, RegisteredUser, RuntimePlatform } from '../types';
 import { calculateExpectedOtp, cleanDigits } from '../utils/calculator';
@@ -253,6 +261,11 @@ export async function checkRemoteDeviceBlocked(phone: string, deviceId: string):
 
 // ==================== ADMIN AUTH & REALTIME MANAGEMENT ====================
 
+export function isAdminEmailPendingVerification(user: User | null): boolean {
+  if (!user || !user.email) return false;
+  return user.email.trim().toLowerCase() === ADMIN_EMAIL && !user.emailVerified;
+}
+
 export async function signInAdminWithGoogle(): Promise<User> {
   const result = await signInWithPopup(auth, googleProvider);
   const user = result.user;
@@ -262,6 +275,80 @@ export async function signInAdminWithGoogle(): Promise<User> {
   }
   await ensureAdminProfileDoc(user);
   return user;
+}
+
+export async function signInAdminWithEmail(password: string, createIfNew = false): Promise<User> {
+  const trimmedPass = password.trim();
+  if (trimmedPass.length < 6) {
+    throw new Error('پاس ورڈ کم از کم 6 حروف یا ہندسوں کا ہونا ضروری ہے۔');
+  }
+
+  try {
+    const cred = createIfNew
+      ? await createUserWithEmailAndPassword(auth, ADMIN_EMAIL, trimmedPass)
+      : await signInWithEmailAndPassword(auth, ADMIN_EMAIL, trimmedPass);
+
+    const user = cred.user;
+    if (createIfNew && !user.emailVerified) {
+      await sendEmailVerification(user).catch(() => {});
+    }
+    if (isAuthorizedAdminUser(user)) {
+      await ensureAdminProfileDoc(user);
+    }
+    return user;
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/operation-not-allowed') {
+      throw new Error(
+        'ای میل/پاس ورڈ لاگ ان ابھی Firebase Console میں آن نہیں ہے۔ Firebase Console → Authentication → Sign-in method میں جا کر Email/Password کو Enable کر دیں۔'
+      );
+    }
+    if (code === 'auth/email-already-in-use') {
+      throw new Error(
+        'یہ ای میل پہلے سے گوگل کے ساتھ رجسٹرڈ ہے۔ نیچے "پاس ورڈ سیٹ لنک ای میل پر بھیجیں" بٹن دبا کر نیا پاس ورڈ سیٹ کریں اور پھر سائن ان کریں۔'
+      );
+    }
+    if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+      throw new Error(
+        'ای میل پاس ورڈ غلط ہے یا ابھی سیٹ نہیں ہوا۔ پہلی بار استعمال کے لیے نیچے "پاس ورڈ سیٹ لنک بھیجیں" بٹن دبائیں۔'
+      );
+    }
+    if (code === 'auth/too-many-requests') {
+      throw new Error('زیادہ کوششوں کی وجہ سے عارضی پابندی ہے۔ چند منٹ بعد دوبارہ کوشش کریں۔');
+    }
+    throw new Error(err instanceof Error ? err.message : 'ای میل لاگ ان میں خرابی۔');
+  }
+}
+
+export async function sendAdminPasswordSetupEmail(): Promise<void> {
+  try {
+    await sendPasswordResetEmail(auth, ADMIN_EMAIL);
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/operation-not-allowed') {
+      throw new Error(
+        'Firebase Console → Authentication → Sign-in method میں Email/Password کو Enable کریں۔'
+      );
+    }
+    throw new Error(err instanceof Error ? err.message : 'ای میل بھیجنے میں مسئلہ۔');
+  }
+}
+
+export async function resendAdminVerificationEmail(): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('پہلے سائن ان کریں۔');
+  await sendEmailVerification(user);
+}
+
+export async function reloadCurrentAdminUser(): Promise<User | null> {
+  const user = auth.currentUser;
+  if (!user) return null;
+  await user.reload();
+  const refreshed = auth.currentUser;
+  if (isAuthorizedAdminUser(refreshed)) {
+    await ensureAdminProfileDoc(refreshed!);
+  }
+  return refreshed;
 }
 
 export async function signOutAdmin(): Promise<void> {
