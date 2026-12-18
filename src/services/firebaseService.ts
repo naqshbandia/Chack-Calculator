@@ -343,6 +343,23 @@ export async function signInAdminWithGoogle(): Promise<User | null> {
   }
 }
 
+export async function signInAdminWithGoogleRedirect(): Promise<void> {
+  try {
+    await setPersistence(auth, browserLocalPersistence);
+  } catch {
+    // ignore
+  }
+  try {
+    await signInWithRedirect(auth, googleProvider);
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/unauthorized-domain') {
+      throw new Error(formatUnauthorizedDomainMessage());
+    }
+    throw new Error(err instanceof Error ? err.message : 'موبائل گوگل ری ڈائریکٹ لاگ ان میں خرابی۔');
+  }
+}
+
 export async function signOutAdmin(): Promise<void> {
   await signOut(auth);
 }

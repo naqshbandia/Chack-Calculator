@@ -24,6 +24,10 @@ import {
   VolumeX,
   Share,
   X,
+  Home,
+  Globe,
+  Sun,
+  Zap,
 } from 'lucide-react';
 import { auth, getFirebaseProjectId } from '../firebase';
 import {
@@ -37,6 +41,7 @@ import {
   isAuthorizedAdminUser,
   RegistrationSnapshotEvents,
   signInAdminWithGoogle,
+  signInAdminWithGoogleRedirect,
   signOutAdmin,
   subscribeAdminExtraAlerts,
   subscribeAllRegistrations,
@@ -183,10 +188,12 @@ export default function AdminDashboardApp() {
   const [generatedOtp, setGeneratedOtp] = useState('');
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
-  // PWA Install State
+  // PWA Install State & Wake Lock
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isStandalone, setIsStandalone] = useState(false);
   const [isIosDevice, setIsIosDevice] = useState(false);
+  const [wakeLockActive, setWakeLockActive] = useState(false);
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
 
   const soundEnabledRef = useRef(soundEnabled);
   soundEnabledRef.current = soundEnabled;
@@ -341,6 +348,60 @@ export default function AdminDashboardApp() {
     } finally {
       setIsSigningIn(false);
     }
+  };
+
+  const handleGoogleRedirectSignIn = async () => {
+    setAuthError('');
+    setIsSigningIn(true);
+    try {
+      await signInAdminWithGoogleRedirect();
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'موبائل ری ڈائریکٹ لاگ ان میں خرابی۔');
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleToggleWakeLock = async () => {
+    if (wakeLockActive && wakeLockRef.current) {
+      try {
+        await wakeLockRef.current.release();
+      } catch {
+        // ignore
+      }
+      wakeLockRef.current = null;
+      setWakeLockActive(false);
+      showToastMsg('اسکرین Wake Lock بند کر دیا گیا۔');
+      return;
+    }
+
+    const nav = navigator as unknown as {
+      wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void>; addEventListener?: (e: string, cb: () => void) => void }> };
+    };
+    if (!nav.wakeLock) {
+      showToastMsg('⚠️ یہ براؤزر اسکرین آن رکھنے (Wake Lock) کی سہولت سپورٹ نہیں کرتا۔');
+      return;
+    }
+    try {
+      const sentinel = await nav.wakeLock.request('screen');
+      wakeLockRef.current = sentinel;
+      setWakeLockActive(true);
+      sentinel.addEventListener?.('release', () => {
+        setWakeLockActive(false);
+      });
+      showToastMsg('☀️ اسکرین اب مانیٹرنگ کے دوران آن رہے گی!');
+    } catch {
+      showToastMsg('⚠️ اسکرین آن رکھنے کی اجازت نہیں ملی۔');
+    }
+  };
+
+  const handleTestLiveAlert = () => {
+    playNotificationChime(false);
+    void triggerSystemNotification(
+      'AbuHamad Admin Control',
+      'ٹیسٹ الرٹ: لائیو مانیٹرنگ، آواز اور نوٹیفکیشن سسٹم بالکل درست کام کر رہا ہے!',
+      `admin-test-${Date.now()}`
+    );
+    showToastMsg('⚡ ٹیسٹ الرٹ و گھنٹی بجائی گئی!');
   };
 
   const handleLogout = async () => {
@@ -555,8 +616,21 @@ export default function AdminDashboardApp() {
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            {!isStandalone && (installPrompt || isIosDevice) && (
+          <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+            <a
+              href="./"
+              className="px-2.5 py-1.5 bg-white/10 hover:bg-white/20 border border-white/20 text-white font-black text-[11px] rounded-xl flex items-center gap-1"
+            >
+              <Home className="w-3.5 h-3.5 text-[#ffd700]" />
+              <span>مرکزی ایپ</span>
+            </a>
+
+            {isStandalone ? (
+              <span className="px-2.5 py-1.5 bg-emerald-800/80 border border-emerald-400/50 text-emerald-100 font-black text-[11px] rounded-xl flex items-center gap-1">
+                <Check className="w-3.5 h-3.5" />
+                <span>ایپ انسٹال ہے</span>
+              </span>
+            ) : (installPrompt || isIosDevice) && (
               <button
                 type="button"
                 onClick={handleInstallPwa}
@@ -569,28 +643,6 @@ export default function AdminDashboardApp() {
 
             {isAuthorizedGoogle && (
               <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowInbox((v) => !v);
-                    setShowGenerator(false);
-                    if (!showInbox) markAllAlertsRead();
-                  }}
-                  title="لائیو الرٹس ان باکس"
-                  className={`relative p-2 rounded-xl border cursor-pointer transition ${
-                    showInbox
-                      ? 'bg-amber-500 text-black border-amber-300'
-                      : 'bg-black/50 text-[#ffd700] border-[#ffd700]/40 hover:bg-white/10'
-                  }`}
-                >
-                  {unreadAlertsCount > 0 ? <BellRing className="w-4 h-4 animate-pulse" /> : <Bell className="w-4 h-4" />}
-                  {unreadAlertsCount > 0 && (
-                    <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-black flex items-center justify-center">
-                      {unreadAlertsCount}
-                    </span>
-                  )}
-                </button>
-
                 <button
                   type="button"
                   onClick={() => {
@@ -609,24 +661,12 @@ export default function AdminDashboardApp() {
 
                 <button
                   type="button"
-                  onClick={handleToggleSound}
-                  title={soundEnabled ? 'آواز بند کریں' : 'آواز آن کریں'}
-                  className={`p-2 rounded-xl border cursor-pointer transition ${
-                    soundEnabled
-                      ? 'bg-emerald-950 text-[#00ffcc] border-[#00ffcc]/40'
-                      : 'bg-black/50 text-gray-400 border-white/15'
-                  }`}
-                >
-                  {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-                </button>
-
-                <button
-                  type="button"
                   onClick={handleLogout}
                   title="ایڈمن لاگ آؤٹ"
-                  className="p-2 bg-rose-950/80 hover:bg-rose-900 border border-rose-500/50 text-rose-200 rounded-xl cursor-pointer"
+                  className="px-2.5 py-1.5 bg-rose-950/80 hover:bg-rose-900 border border-rose-500/50 text-rose-200 rounded-xl cursor-pointer flex items-center gap-1 text-[11px] font-black"
                 >
-                  <LogOut className="w-4 h-4" />
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>لاگ آؤٹ</span>
                 </button>
               </>
             )}
@@ -752,101 +792,199 @@ export default function AdminDashboardApp() {
               type="button"
               onClick={handleGoogleSignIn}
               disabled={isSigningIn}
-              className="w-full py-3.5 px-4 bg-white hover:bg-gray-100 text-black font-black text-sm rounded-xl shadow-lg flex items-center justify-center gap-2 cursor-pointer transition active:scale-95"
+              className="w-full py-3.5 px-4 bg-gradient-to-r from-[#ffd700] to-[#eab308] hover:from-[#ffe040] hover:to-[#facc15] text-black font-black text-sm rounded-xl shadow-lg flex items-center justify-center gap-2 cursor-pointer transition active:scale-95"
             >
               {isSigningIn ? (
                 <RefreshCw className="w-4 h-4 animate-spin" />
               ) : (
-                <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                <ShieldAlert className="w-4 h-4" />
               )}
-              <span>{isSigningIn ? 'سائن ان ہو رہا ہے...' : 'گوگل اکاؤنٹ سے سائن ان کریں (1-Tap)'}</span>
+              <span>{isSigningIn ? 'سائن ان ہو رہا ہے...' : `1 کلک میں گوگل سے کھولیں (${ADMIN_EMAIL})`}</span>
             </button>
+
+            <button
+              type="button"
+              onClick={handleGoogleRedirectSignIn}
+              disabled={isSigningIn}
+              className="w-full py-3 px-4 bg-emerald-950/80 hover:bg-emerald-900 border border-[#00ffcc]/40 text-white font-black text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer transition active:scale-95"
+            >
+              <Globe className="w-4 h-4 text-[#00ffcc]" />
+              <span>متبادل موبائل گوگل لاگ ان (Redirect)</span>
+            </button>
+
+            <p className="text-[11px] text-gray-300 leading-relaxed pt-1">
+              ٹپ: اگر انسٹال شدہ ایپ میں گوگل ونڈو نہ کھلے تو اوپر <strong>⋮ → Open in Chrome</strong> میں کھول کر لاگ ان کریں یا نیچے متبادل Redirect بٹن استعمال کریں۔
+            </p>
           </div>
         ) : (
           /* LIVE ADMIN WORKSPACE */
           <div className="space-y-4">
-            {/* Notification Permission Strip (if not yet granted) */}
-            {notifPermission === 'default' && (
-              <div className="bg-amber-950/60 border border-amber-400/60 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2 text-amber-200 font-bold">
-                  <BellRing className="w-4 h-4 text-[#ffd700] shrink-0" />
-                  <span>نئے کسٹمر آنے پر فوراً موبائل نوٹیفکیشن و گھنٹی پانے کے لیے اجازت آن کریں:</span>
+            {/* Live Monitoring & Screen Notification Control Panel */}
+            <div className="bg-black/55 border border-emerald-500/40 rounded-2xl p-3.5 space-y-3 shadow-lg">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                  <span className="text-xs font-black text-emerald-200">
+                    لائیو مانیٹرنگ فعال ہے — نیا کسٹمر، OTP الرٹ یا آرڈر فوراً اسکرین پر آئے گا
+                  </span>
                 </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={handleRequestNotifications}
-                  className="px-3 py-1.5 bg-[#ffd700] hover:bg-[#ffe040] text-black font-black rounded-xl text-[11px] cursor-pointer shadow shrink-0"
+                  className={`px-3 py-1.5 rounded-xl font-black text-[11px] flex items-center gap-1.5 cursor-pointer border ${
+                    notifPermission === 'granted'
+                      ? 'bg-emerald-700 border-emerald-400 text-white'
+                      : 'bg-[#ffd700] border-white text-black animate-pulse'
+                  }`}
                 >
-                  نوٹیفکیشن آن کریں
+                  {notifPermission === 'granted' ? <Check className="w-3.5 h-3.5" /> : <BellRing className="w-3.5 h-3.5" />}
+                  <span>
+                    {notifPermission === 'granted' ? 'اسکرین نوٹیفکیشن فعال ہے' : 'اسکرین نوٹیفکیشن آن کریں'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleSound}
+                  className={`px-3 py-1.5 rounded-xl font-black text-[11px] flex items-center gap-1.5 cursor-pointer border ${
+                    soundEnabled
+                      ? 'bg-emerald-950 border-[#00ffcc]/50 text-[#00ffcc]'
+                      : 'bg-black/50 border-white/20 text-gray-300'
+                  }`}
+                >
+                  {soundEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                  <span>{soundEnabled ? 'آواز: آن' : 'آواز: بند'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleTestLiveAlert}
+                  className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white font-black text-[11px] flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Zap className="w-3.5 h-3.5 text-[#ffd700]" />
+                  <span>ٹیسٹ الرٹ</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleWakeLock}
+                  className={`px-3 py-1.5 rounded-xl font-black text-[11px] flex items-center gap-1.5 cursor-pointer border ${
+                    wakeLockActive
+                      ? 'bg-amber-600 border-amber-300 text-white'
+                      : 'bg-white/10 border-white/20 text-amber-200 hover:bg-white/20'
+                  }`}
+                >
+                  <Sun className="w-3.5 h-3.5" />
+                  <span>{wakeLockActive ? 'اسکرین آن ہے ✓' : 'اسکرین آن رکھیں'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowInbox((v) => !v);
+                    setShowGenerator(false);
+                    if (!showInbox) markAllAlertsRead();
+                  }}
+                  className={`relative px-3 py-1.5 rounded-xl font-black text-[11px] flex items-center gap-1.5 cursor-pointer border ${
+                    showInbox
+                      ? 'bg-amber-500 text-black border-amber-300'
+                      : 'bg-black/60 text-[#ffd700] border-[#ffd700]/45 hover:bg-white/10'
+                  }`}
+                >
+                  <Bell className="w-3.5 h-3.5" />
+                  <span>ان باکس</span>
+                  {unreadAlertsCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] font-mono">
+                      {unreadAlertsCount}
+                    </span>
+                  )}
                 </button>
               </div>
-            )}
+            </div>
 
             {/* 5 Clickable KPI Count Cards (Direct Filtering — No Duplicate Bottom Tabs) */}
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
               <button
                 type="button"
                 onClick={() => setActiveView('all')}
-                className={`rounded-2xl p-3 text-center border-2 transition cursor-pointer ${
+                className={`relative rounded-2xl p-3 text-center border-2 transition cursor-pointer ${
                   activeView === 'all'
-                    ? 'bg-emerald-950/80 border-[#00ffcc] shadow-lg scale-[1.01]'
+                    ? 'bg-emerald-950/85 border-[#ffd700] shadow-lg scale-[1.01]'
                     : 'bg-black/50 border-white/15 hover:border-white/40'
                 }`}
               >
-                <div className="text-[11px] text-gray-200 font-bold">کل کسٹمرز</div>
-                <div className="text-2xl font-black text-white font-mono mt-0.5">{totalCount}</div>
+                <div className="text-2xl font-black text-[#ffd700] font-mono">{totalCount}</div>
+                <div className="text-[11px] text-white font-bold mt-0.5">کل کسٹمرز</div>
+                <div className="text-[10px] text-[#ffd700] font-bold mt-1">فہرست کھولیں ▾</div>
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveView('pending')}
-                className={`rounded-2xl p-3 text-center border-2 transition cursor-pointer ${
+                className={`relative rounded-2xl p-3 text-center border-2 transition cursor-pointer ${
                   activeView === 'pending'
-                    ? 'bg-sky-950/85 border-sky-400 shadow-lg scale-[1.01]'
+                    ? 'bg-sky-950/90 border-sky-400 shadow-lg scale-[1.01]'
                     : 'bg-sky-950/40 border-sky-500/35 hover:border-sky-400/70'
                 }`}
               >
-                <div className="text-[11px] text-sky-200 font-bold">نئے / OTP انتظار</div>
-                <div className="text-2xl font-black text-sky-300 font-mono mt-0.5">{pendingCount}</div>
+                {pendingCount > 0 && (
+                  <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded-full bg-[#ffd700] text-black text-[9px] font-black">
+                    {pendingCount} نیا
+                  </span>
+                )}
+                <div className="text-2xl font-black text-sky-300 font-mono">{pendingCount}</div>
+                <div className="text-[11px] text-sky-100 font-bold mt-0.5">نئے / OTP انتظار</div>
+                <div className="text-[10px] text-sky-300 font-bold mt-1">فہرست کھولیں ▾</div>
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveView('verified')}
-                className={`rounded-2xl p-3 text-center border-2 transition cursor-pointer ${
+                className={`relative rounded-2xl p-3 text-center border-2 transition cursor-pointer ${
                   activeView === 'verified'
                     ? 'bg-emerald-950/90 border-[#00ffcc] shadow-lg scale-[1.01]'
                     : 'bg-emerald-950/45 border-emerald-500/35 hover:border-[#00ffcc]/70'
                 }`}
               >
-                <div className="text-[11px] text-emerald-200 font-bold">تصدیق شدہ</div>
-                <div className="text-2xl font-black text-[#00ffcc] font-mono mt-0.5">{verifiedCount}</div>
+                <div className="text-2xl font-black text-[#00ffcc] font-mono">{verifiedCount}</div>
+                <div className="text-[11px] text-emerald-100 font-bold mt-0.5">تصدیق شدہ</div>
+                <div className="text-[10px] text-[#00ffcc] font-bold mt-1">فہرست کھولیں ▾</div>
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveView('suspicious')}
-                className={`rounded-2xl p-3 text-center border-2 transition cursor-pointer ${
+                className={`relative rounded-2xl p-3 text-center border-2 transition cursor-pointer ${
                   activeView === 'suspicious'
                     ? 'bg-amber-950/90 border-[#ffd700] shadow-lg scale-[1.01]'
                     : 'bg-amber-950/45 border-amber-500/35 hover:border-[#ffd700]/70'
                 }`}
               >
-                <div className="text-[11px] text-amber-200 font-bold">مشکوک الرٹ</div>
-                <div className="text-2xl font-black text-[#ffd700] font-mono mt-0.5">{suspiciousCount}</div>
+                {suspiciousCount > 0 && (
+                  <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-black">
+                    الرٹ
+                  </span>
+                )}
+                <div className="text-2xl font-black text-[#ffd700] font-mono">{suspiciousCount}</div>
+                <div className="text-[11px] text-amber-100 font-bold mt-0.5">مشکوک الرٹ</div>
+                <div className="text-[10px] text-[#ffd700] font-bold mt-1">فہرست کھولیں ▾</div>
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveView('blacklist')}
-                className={`col-span-2 sm:col-span-1 rounded-2xl p-3 text-center border-2 transition cursor-pointer ${
+                className={`relative col-span-2 sm:col-span-1 rounded-2xl p-3 text-center border-2 transition cursor-pointer ${
                   activeView === 'blacklist'
                     ? 'bg-rose-950/90 border-rose-400 shadow-lg scale-[1.01]'
                     : 'bg-rose-950/45 border-rose-500/35 hover:border-rose-400/70'
                 }`}
               >
-                <div className="text-[11px] text-rose-200 font-bold">بلاک / بلیک لسٹ</div>
-                <div className="text-2xl font-black text-rose-400 font-mono mt-0.5">{blacklistCount}</div>
+                <div className="text-2xl font-black text-rose-400 font-mono">{blacklistCount}</div>
+                <div className="text-[11px] text-rose-100 font-bold mt-0.5">بلاک / بلیک لسٹ</div>
+                <div className="text-[10px] text-rose-300 font-bold mt-1">فہرست کھولیں ▾</div>
               </button>
             </div>
 
