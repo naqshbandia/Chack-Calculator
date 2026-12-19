@@ -158,8 +158,14 @@ export const RegistrationCard: React.FC<Props> = ({
     }
   };
 
-  const oldWhatsappMessage = `محترم قدرت اللہ بھائی! میں پرانا کسٹمر ہوں اور ایپ ان لاک کروانا چاہتا ہوں۔%0Aنمبر: ${encodeURIComponent(oldPhone || phone || '')}%0Aڈیوائس آئی ڈی: ${deviceId}%0Aبراہ کرم رہنمائی فرما دیں۔`;
-  const oldWhatsappUrl = `https://wa.me/923329106002?text=${oldWhatsappMessage}`;
+  const oldWhatsappMessage = [
+    'محترم قدرت اللہ بھائی! میں پرانا کسٹمر ہوں اور ایپ ان لاک / اپڈیٹ کروانا چاہتا ہوں۔',
+    `موبائل نمبر: ${(oldPhone || phone || '').trim() || 'درج نہیں کیا'}`,
+    `پرانا OTP کوڈ: ${oldCode.trim() || 'درج نہیں کیا'}`,
+    `نئی ڈیوائس آئی ڈی: ${deviceId}`,
+    '(تصدیق کے لیے پرانے واٹس ایپ کوڈ / ادائیگی کا اسکرین شاٹ بھی ساتھ بھیج رہا ہوں۔)',
+  ].join('\n');
+  const oldWhatsappUrl = `https://wa.me/923329106002?text=${encodeURIComponent(oldWhatsappMessage)}`;
 
   return (
     <>
@@ -510,7 +516,7 @@ export const RegistrationCard: React.FC<Props> = ({
                   : 'bg-amber-50/80 border-amber-200 text-slate-700'
               }`}
             >
-              پہلی بار تصدیق کے لیے نیٹ آن رکھیں۔ کوڈ میچ ہونے پر ایپ فوراً کھل جائے گی اور بعد میں مکمل آف لائن چلے گی۔
+              پہلی بار تصدیق کیلئے نیٹ آن رکھیں۔ اگر کوڈ نہ کھلے تو نیچے واٹس ایپ بٹن دبائیں (نمبر، کوڈ اور آئی ڈی خود شامل ہو جائیں گے) اور پرانے کوڈ کا اسکرین شاٹ ساتھ بھیج دیں۔
             </p>
 
             <form onSubmit={handleOldCustomerUnlock} className="space-y-2.5">

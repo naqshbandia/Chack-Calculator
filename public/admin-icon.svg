@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#072219"/>
+      <stop offset="55%" stop-color="#041811"/>
+      <stop offset="100%" stop-color="#06131c"/>
+    </linearGradient>
+    <linearGradient id="shieldStroke" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffe55c"/>
+      <stop offset="55%" stop-color="#ffd000"/>
+      <stop offset="100%" stop-color="#d49b00"/>
+    </linearGradient>
+    <linearGradient id="shieldFill" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0c3627"/>
+      <stop offset="100%" stop-color="#03120d"/>
+    </linearGradient>
+    <linearGradient id="keyShaft" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#34f5c5"/>
+      <stop offset="100%" stop-color="#00b894"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Solid dark background for crisp launcher icon -->
+  <rect width="512" height="512" rx="108" fill="url(#bgGrad)"/>
+
+  <!-- Subtle outer ring glow -->
+  <path
+    d="M256 76 L396 128 C396 248 345 344 256 426 C167 344 116 248 116 128 Z"
+    fill="url(#shieldFill)"
+    stroke="url(#shieldStroke)"
+    stroke-width="26"
+    stroke-linejoin="round"
+  />
+
+  <!-- Inner subtle gold hairline -->
+  <path
+    d="M256 108 L368 150 C368 244 328 322 256 388 C184 322 144 244 144 150 Z"
+    fill="none"
+    stroke="#ffd700"
+    stroke-opacity="0.22"
+    stroke-width="4"
+    stroke-linejoin="round"
+  />
+
+  <!-- Key shaft & teeth (bright mint-emerald) -->
+  <path
+    d="M240 246 L272 246 L272 344 C272 351 265 356 256 356 C247 356 240 351 240 344 Z"
+    fill="url(#keyShaft)"
+  />
+  <!-- Key teeth -->
+  <rect x="266" y="294" width="38" height="20" rx="8" fill="url(#keyShaft)"/>
+  <rect x="266" y="324" width="28" height="19" rx="8" fill="url(#keyShaft)"/>
+
+  <!-- Key head (golden ring) -->
+  <circle cx="256" cy="204" r="50" fill="none" stroke="url(#shieldStroke)" stroke-width="24"/>
+  <circle cx="256" cy="204" r="14" fill="#34f5c5"/>
+</svg>

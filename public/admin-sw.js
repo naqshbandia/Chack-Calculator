@@ -1,11 +1,11 @@
-const ADMIN_CACHE_NAME = 'abuhamad-admin-pwa-v4';
+const ADMIN_CACHE_NAME = 'abuhamad-admin-pwa-v6';
 const ADMIN_PRECACHE_URLS = [
   './admin.html',
-  './admin-manifest.webmanifest',
-  './icon.svg',
-  './pwa-192x192.png',
-  './pwa-512x512.png',
-  './pwa-maskable-512x512.png',
+  './admin-manifest.webmanifest?v=5',
+  './admin-icon.svg?v=5',
+  './admin-pwa-192x192.png?v=5',
+  './admin-pwa-512x512.png?v=5',
+  './admin-pwa-maskable-512x512.png?v=5',
 ];
 
 self.addEventListener('install', (event) => {

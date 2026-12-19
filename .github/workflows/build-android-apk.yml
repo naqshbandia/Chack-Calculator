@@ -61,20 +61,20 @@ jobs:
           ./gradlew assembleDebug --no-daemon
           cp app/build/outputs/apk/debug/app-debug.apk ../Chack-Calculator.apk
 
-      - name: Prepare & Build Admin Panel APK (AH Admin)
+      - name: Prepare & Build Admin Panel APK (ایڈمن پینل)
         run: |
           rm -rf dist-admin android
           cp -r dist dist-admin
           cp dist/admin.html dist-admin/index.html
           cp capacitor.config.json capacitor.config.bak.json
-          node -e "require('fs').writeFileSync('capacitor.config.json', JSON.stringify({appId:'com.abuhamad.admin',appName:'AH Admin',webDir:'dist-admin',android:{allowMixedContent:true}}, null, 2))"
+          node -e "require('fs').writeFileSync('capacitor.config.json', JSON.stringify({appId:'com.abuhamad.admin',appName:'ایڈمن پینل',webDir:'dist-admin',android:{allowMixedContent:true}}, null, 2))"
           npx cap add android
           npx cap sync android
           rm -rf android/app/src/main/res/mipmap-anydpi-v26
           for dir in android/app/src/main/res/mipmap-mdpi android/app/src/main/res/mipmap-hdpi android/app/src/main/res/mipmap-xhdpi android/app/src/main/res/mipmap-xxhdpi android/app/src/main/res/mipmap-xxxhdpi; do
             mkdir -p "$dir"
-            cp public/pwa-512x512.png "$dir/ic_launcher.png"
-            cp public/pwa-512x512.png "$dir/ic_launcher_round.png"
+            cp public/admin-pwa-512x512.png "$dir/ic_launcher.png"
+            cp public/admin-pwa-512x512.png "$dir/ic_launcher_round.png"
           done
           cd android
           chmod +x gradlew

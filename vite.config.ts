@@ -90,6 +90,8 @@ export default defineConfig(() => {
             '**/admin.html',
             '**/admin-sw.js',
             '**/admin-manifest.webmanifest',
+            '**/admin-icon.svg',
+            '**/admin-pwa-*.png',
             '**/firebase-applet-config.json',
             '**/assets/aistudio/**',
           ],
