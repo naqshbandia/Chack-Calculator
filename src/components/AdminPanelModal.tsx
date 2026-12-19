@@ -21,7 +21,6 @@ import {
   Zap,
 } from 'lucide-react';
 import {
-  calculateExpectedOtp,
   cleanDigits,
   getBlacklist,
   blockItem,
@@ -31,11 +30,13 @@ import {
   formatWhatsAppPhone,
   openExternalUrl,
   getShareableAppUrl,
+  generateSecureLicenseCode,
   parseWhatsAppRegistrationText,
 } from '../utils/calculator';
 import { auth, getFirebaseProjectId } from '../firebase';
 import {
   ADMIN_EMAIL,
+  adminResetLicenseDevice,
   adminSaveCustomerRegistration,
   adminSetBlacklistKey,
   adminToggleUserAccess,
@@ -196,7 +197,7 @@ export const AdminPanelModal: React.FC<Props> = ({
     if (parsed.deviceId) setTargetDevice(parsed.deviceId);
 
     if (cleanDigits(parsed.phone).length >= 5 && parsed.deviceId.trim().length >= 2) {
-      const code = calculateExpectedOtp(parsed.phone, parsed.deviceId);
+      const code = generateSecureLicenseCode();
       setGeneratedCode(code);
       await saveModalGeneratedUser(parsed.name, parsed.phone, parsed.deviceId, code);
     }
@@ -226,9 +227,36 @@ export const AdminPanelModal: React.FC<Props> = ({
       setTimeout(() => setStatusMessage(''), 3000);
       return;
     }
-    const code = calculateExpectedOtp(targetPhone.trim(), targetDevice.trim());
+    const code = generateSecureLicenseCode();
     setGeneratedCode(code);
     await saveModalGeneratedUser(targetName, targetPhone, targetDevice, code);
+  };
+
+  const handleApproveModalUser = async (user: RegisteredUser) => {
+    const code = user.couponCode?.trim() || generateSecureLicenseCode();
+    try {
+      await adminSaveCustomerRegistration({
+        name: user.name,
+        phone: user.phone,
+        deviceId: user.deviceId,
+        couponCode: code,
+        existingRegId: user.id,
+      });
+      setStatusMessage(`✅ ${user.name} منظور ہو گئے! مستقل لائسنس کوڈ: ${code}`);
+      setTimeout(() => setStatusMessage(''), 4000);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'منظوری ناکام');
+    }
+  };
+
+  const handleResetModalDevice = async (user: RegisteredUser) => {
+    try {
+      await adminResetLicenseDevice(user);
+      setStatusMessage(`🔓 ${user.name} کی ڈیوائس لاک ری سیٹ ہو گئی!`);
+      setTimeout(() => setStatusMessage(''), 3500);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'ری سیٹ ناکام');
+    }
   };
 
   const handleCopyCode = () => {
@@ -642,14 +670,49 @@ export const AdminPanelModal: React.FC<Props> = ({
                             <div>ڈیوائس: <span className="text-white font-mono">{user.deviceId}</span></div>
                           </div>
 
-                          <div className="flex items-center justify-between pt-1 border-t border-gray-800">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t border-gray-800">
                             <div>
                               <span className="text-[10px] text-gray-300">کوڈ: </span>
-                              <span className="font-mono font-bold text-[#00ffcc] text-xs">{user.couponCode}</span>
+                              {user.couponCode ? (
+                                <span className="font-mono font-bold text-[#00ffcc] text-xs">{user.couponCode}</span>
+                              ) : (
+                                <span className="text-[10px] font-bold text-amber-300">زیرِ منظوری</span>
+                              )}
                             </div>
 
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {!user.couponCode ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleApproveModalUser(user)}
+                                  className="px-2.5 py-1 bg-[#ffd700] text-black rounded-lg font-black text-[11px] flex items-center gap-1 cursor-pointer"
+                                >
+                                  <KeyRound className="w-3 h-3" />
+                                  <span>منظور کریں</span>
+                                </button>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSendWhatsAppToCustomer(user.phone, user.couponCode, user.name)}
+                                    className="px-2.5 py-1 bg-teal-700 hover:bg-teal-600 text-white rounded-lg font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <MessageCircle className="w-3 h-3 fill-current" />
+                                    <span>کوڈ</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleResetModalDevice(user)}
+                                    className="px-2 py-1 bg-sky-700 hover:bg-sky-600 text-white rounded-lg font-bold text-[10px] cursor-pointer"
+                                    title="ڈیوائس ری سیٹ"
+                                  >
+                                    ری سیٹ
+                                  </button>
+                                </>
+                              )}
+
                               <button
+                                type="button"
                                 onClick={() => handleQuickToggleBlockUser(user)}
                                 className={`px-2.5 py-1 rounded-lg font-bold text-[11px] flex items-center gap-1 cursor-pointer transition ${
                                   userIsBlocked
@@ -668,14 +731,6 @@ export const AdminPanelModal: React.FC<Props> = ({
                                     <span>بلاک</span>
                                   </>
                                 )}
-                              </button>
-
-                              <button
-                                onClick={() => handleSendWhatsAppToCustomer(user.phone, user.couponCode, user.name)}
-                                className="px-2.5 py-1 bg-teal-700 hover:bg-teal-600 text-white rounded-lg font-bold text-[11px] flex items-center gap-1 cursor-pointer"
-                              >
-                                <MessageCircle className="w-3 h-3 fill-current" />
-                                <span>کوڈ</span>
                               </button>
                             </div>
                           </div>

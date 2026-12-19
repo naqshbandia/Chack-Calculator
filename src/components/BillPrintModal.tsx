@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X, Share2, FileText, Check, Download, MessageCircle } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { SavedBill, ShopProfile } from '../types';
@@ -53,7 +53,10 @@ function traceRoundedRect(
  * placing Table 1 (18-12) and Table 2 (11-5) side-by-side, total piece counts,
  * highlighted Grand Total banner, and a crisp Signature & Stamp strip.
  */
-function drawA4ReceiptBodyToCanvas(bill: SavedBill, profile: ShopProfile): string {
+function drawA4ReceiptBodyToCanvas(
+  bill: SavedBill,
+  profile: ShopProfile
+): { dataUrl: string; width: number; height: number } {
   const canvas = document.createElement('canvas');
   const width = 1200;
   const activeItems = bill.items.filter((i) => i.qty > 0);
@@ -200,7 +203,7 @@ function drawA4ReceiptBodyToCanvas(bill: SavedBill, profile: ShopProfile): strin
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return '';
+  if (!ctx) return { dataUrl: '', width, height };
 
   // Clean White Background
   ctx.fillStyle = '#ffffff';
@@ -860,7 +863,11 @@ function drawA4ReceiptBodyToCanvas(bill: SavedBill, profile: ShopProfile): strin
   ctx.font = 'bold 19px "Noto Sans Arabic", "Segoe UI", sans-serif';
   ctx.fillText('دستخط و مہر پروپرائٹر', 213, sigTopY + 128);
 
-  return canvas.toDataURL('image/png');
+  return {
+    dataUrl: canvas.toDataURL('image/jpeg', 0.92),
+    width,
+    height,
+  };
 }
 
 /**
@@ -935,19 +942,10 @@ function drawSingleLineWhatsAppFooterCanvas(): {
   );
 
   return {
-    dataUrl: canvas.toDataURL('image/png'),
+    dataUrl: canvas.toDataURL('image/jpeg', 0.92),
     pxWidth,
     pxHeight,
   };
-}
-
-function loadImageDimensions(dataUrl: string): Promise<{ width: number; height: number }> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve({ width: img.naturalWidth || img.width, height: img.naturalHeight || img.height });
-    img.onerror = reject;
-    img.src = dataUrl;
-  });
 }
 
 export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopProfile }) => {
@@ -956,24 +954,39 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
   const [statusToast, setStatusToast] = useState('');
   const [generatedPdfUrl, setGeneratedPdfUrl] = useState<string | null>(null);
   const [generatedPdfFilename, setGeneratedPdfFilename] = useState<string>('');
+  const activeUrlRef = useRef<string | null>(null);
+  const pdfBlobRef = useRef<Blob | null>(null);
+
+  const scheduleRevokeUrl = (urlToRevoke: string | null, delayMs = 15000) => {
+    if (!urlToRevoke || !urlToRevoke.startsWith('blob:')) return;
+    window.setTimeout(() => {
+      try {
+        URL.revokeObjectURL(urlToRevoke);
+      } catch {
+        // ignore
+      }
+    }, delayMs);
+  };
 
   useEffect(() => {
     return () => {
-      if (generatedPdfUrl) {
-        URL.revokeObjectURL(generatedPdfUrl);
-      }
+      scheduleRevokeUrl(activeUrlRef.current, 5000);
+      activeUrlRef.current = null;
+      pdfBlobRef.current = null;
     };
-  }, [generatedPdfUrl]);
+  }, []);
 
-  // Reset cached PDF whenever bill changes or modal closes
+  // Reset cached PDF whenever modal closes or bill changes
   useEffect(() => {
-    if (!isOpen && generatedPdfUrl) {
-      URL.revokeObjectURL(generatedPdfUrl);
+    if (!isOpen && activeUrlRef.current) {
+      scheduleRevokeUrl(activeUrlRef.current, 5000);
+      activeUrlRef.current = null;
+      pdfBlobRef.current = null;
       setGeneratedPdfUrl(null);
       setGeneratedPdfFilename('');
       setStatusToast('');
     }
-  }, [isOpen, generatedPdfUrl]);
+  }, [isOpen]);
 
   if (!isOpen || !bill) return null;
 
@@ -1026,15 +1039,14 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
       try {
         await Promise.race([
           document.fonts.ready,
-          new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 1200)),
         ]);
       } catch {
         // ignore
       }
     }
 
-    const bodyDataUrl = drawA4ReceiptBodyToCanvas(bill, profile);
-    const bodyDims = await loadImageDimensions(bodyDataUrl);
+    const bodyCanvas = drawA4ReceiptBodyToCanvas(bill, profile);
     const footerInfo = drawSingleLineWhatsAppFooterCanvas();
 
     const pdf = new jsPDF({
@@ -1061,19 +1073,21 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
 
     // Fill full A4 page edge-to-edge cleanly
     let drawW = usableW;
-    let drawH = (bodyDims.height * drawW) / Math.max(1, bodyDims.width);
+    let drawH = (bodyCanvas.height * drawW) / Math.max(1, bodyCanvas.width);
     if (drawH > maxBodyH) {
       drawH = maxBodyH;
-      drawW = (bodyDims.width * drawH) / Math.max(1, bodyDims.height);
+      drawW = (bodyCanvas.width * drawH) / Math.max(1, bodyCanvas.height);
     }
     const drawX = (pageW - drawW) / 2;
 
-    pdf.addImage(bodyDataUrl, 'PNG', drawX, marginY, drawW, drawH, undefined, 'FAST');
+    if (bodyCanvas.dataUrl) {
+      pdf.addImage(bodyCanvas.dataUrl, 'JPEG', drawX, marginY, drawW, drawH, undefined, 'FAST');
+    }
 
     // Anchor single-line clickable WhatsApp banner neatly at bottom of A4
     const placedFooterY = Math.min(footerY, marginY + drawH + 3.5);
     if (footerInfo.dataUrl) {
-      pdf.addImage(footerInfo.dataUrl, 'PNG', marginX, placedFooterY, footerW, footerH, undefined, 'FAST');
+      pdf.addImage(footerInfo.dataUrl, 'JPEG', marginX, placedFooterY, footerW, footerH, undefined, 'FAST');
       // Entire single-line footer bar is clickable inside the PDF -> opens WhatsApp directly!
       pdf.link(marginX, placedFooterY, footerW, footerH, { url: DESIGNER_WHATSAPP_URL });
     }
@@ -1081,11 +1095,21 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
     const safeCustomer = (bill.customerName || 'Customer').replace(/[^\w\u0600-\u06FF]+/g, '_');
     const filename = `Bill_${bill.billNo}_${safeCustomer}.pdf`;
     const blob = pdf.output('blob');
-    const url = URL.createObjectURL(blob);
 
-    if (generatedPdfUrl) {
-      URL.revokeObjectURL(generatedPdfUrl);
+    let url = '';
+    try {
+      url = URL.createObjectURL(blob);
+    } catch {
+      url = pdf.output('datauristring');
     }
+
+    const prevUrl = activeUrlRef.current;
+    activeUrlRef.current = url;
+    pdfBlobRef.current = blob;
+    if (prevUrl && prevUrl !== url) {
+      scheduleRevokeUrl(prevUrl, 15000);
+    }
+
     setGeneratedPdfUrl(url);
     setGeneratedPdfFilename(filename);
 
@@ -1096,6 +1120,8 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
     const link = document.createElement('a');
     link.href = url;
     link.download = filename;
+    link.rel = 'noopener';
+    link.style.display = 'none';
     document.body.appendChild(link);
     link.click();
     window.setTimeout(() => {
@@ -1104,23 +1130,25 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
       } catch {
         // ignore
       }
-    }, 1500);
+    }, 5000);
   };
 
-  // 1. Auto-Generate & Download A4 PDF
+  // 1. Auto-Generate & Download A4 PDF (works 100% offline with fallback save/share)
   const handleSaveA4PDF = async () => {
     try {
       setIsGeneratingPdf(true);
-      setStatusToast('A4 سائز کلک ایبل PDF بل تیار ہو رہا ہے...');
+      setStatusToast('A4 سائز PDF بل تیار ہو رہا ہے...');
 
       const { url, filename } = await generateA4PdfBlob();
       triggerPdfDownload(url, filename);
 
       setIsGeneratingPdf(false);
       setDownloadSuccess(true);
-      setStatusToast('✅ A4 PDF بل محفوظ ہو گیا! PDF کے نیچے واٹس ایپ لنک پر کلک کر کے رابطہ کیا جا سکتا ہے۔');
-      window.setTimeout(() => setDownloadSuccess(false), 3000);
-      window.setTimeout(() => setStatusToast(''), 5500);
+      setStatusToast(
+        '✅ A4 PDF بل تیار اور ڈاؤن لوڈ ہو گیا! اگر فون میں خودکار سیو نہ ہو تو نیچے "فون میموری / شیئر" بٹن دبائیں۔'
+      );
+      window.setTimeout(() => setDownloadSuccess(false), 3500);
+      window.setTimeout(() => setStatusToast(''), 6500);
     } catch (err) {
       console.error('Error creating PDF:', err);
       setIsGeneratingPdf(false);
@@ -1272,12 +1300,12 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
                 className="py-2 px-2 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black text-xs rounded-xl shadow flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation"
               >
                 <Share2 className="w-4 h-4 shrink-0" />
-                <span>واٹس ایپ بھیجیں</span>
+                <span>فون میموری / شیئر</span>
               </button>
             </div>
 
-            <p className="text-[10px] text-purple-900 font-semibold">
-              اس PDF کے نیچے واٹس ایپ لائن پر کلک کرنے سے موبائل میں براہِ راست واٹس ایپ کھل جاتا ہے۔
+            <p className="text-[10px] text-purple-900 font-semibold leading-snug">
+              آف لائن میں بھی <strong>A4 PDF ڈاؤنلوڈ</strong> یا <strong>فون میموری / شیئر</strong> سے براہِ راست اپنے فون کے Files / Downloads میں محفوظ کریں۔
             </p>
           </div>
         )}

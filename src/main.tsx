@@ -11,7 +11,42 @@ if (typeof window !== 'undefined') {
   if (path.endsWith('/admin') || path.endsWith('/admin/') || params.get('admin') === '1') {
     window.location.replace('./admin.html');
   } else if ('serviceWorker' in navigator) {
-    registerSW({ immediate: true });
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    let hasReloaded = false;
+
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadController && !hasReloaded) {
+        hasReloaded = true;
+        window.location.reload();
+      }
+    });
+
+    const updateSW = registerSW({
+      immediate: true,
+      onNeedRefresh() {
+        void updateSW(true);
+      },
+      onRegisteredSW(_swUrl, registration) {
+        if (!registration) return;
+
+        const checkForUpdate = () => {
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+          registration.update().catch(() => {
+            // ignore offline update check errors
+          });
+        };
+
+        // Check immediately, on app resume, on reconnect, and periodically
+        checkForUpdate();
+        window.addEventListener('online', checkForUpdate);
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') {
+            checkForUpdate();
+          }
+        });
+        window.setInterval(checkForUpdate, 15 * 60 * 1000);
+      },
+    });
   }
 }
 

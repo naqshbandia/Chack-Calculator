@@ -66,13 +66,31 @@ export function getDeviceId(): string {
     // ignore storage access errors
   }
 
-  const info = (navigator.userAgent || "") + (window.screen?.width || 360) + (window.screen?.height || 640);
+  const nav = navigator as Navigator & { deviceMemory?: number };
+  let tz = '';
+  try {
+    tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  } catch {
+    tz = '';
+  }
+  const info = [
+    window.screen?.width || 360,
+    window.screen?.height || 640,
+    window.screen?.colorDepth || 24,
+    Math.round((window.devicePixelRatio || 1) * 100),
+    nav.platform || '',
+    nav.hardwareConcurrency || 0,
+    nav.deviceMemory || 0,
+    tz,
+    nav.language || '',
+  ].join('|');
+
   let hash = 0;
   for (let i = 0; i < info.length; i++) {
     hash = ((hash << 5) - hash) + info.charCodeAt(i);
     hash |= 0;
   }
-  const clean = Math.abs(hash).toString().slice(-4).padStart(4, "0");
+  const clean = Math.abs(hash).toString().slice(-4).padStart(4, '0');
 
   try {
     localStorage.setItem(DEVICE_ID_STORAGE_KEY, clean);
@@ -83,7 +101,10 @@ export function getDeviceId(): string {
 }
 
 export function cleanDigits(str: string): string {
-  return (str || "").replace(/[^0-9]/g, "");
+  const normalized = (str || '')
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06F0));
+  return normalized.replace(/[^0-9]/g, '');
 }
 
 /**
@@ -262,6 +283,17 @@ export function clearEntireBlacklist(): void {
   saveBlacklist([]);
 }
 
+export function generateSecureLicenseCode(): string {
+  if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+    const arr = new Uint32Array(1);
+    window.crypto.getRandomValues(arr);
+    const num = 100000 + (arr[0] % 900000);
+    return String(num);
+  }
+  const num = 100000 + Math.floor(Math.random() * 900000);
+  return String(num);
+}
+
 export function calculateExpectedOtp(phone: string, deviceId: string): string {
   const lastFour = cleanDigits(phone).slice(-4);
   const pVal = parseInt(lastFour, 10) || 0;
@@ -270,7 +302,8 @@ export function calculateExpectedOtp(phone: string, deviceId: string): string {
 }
 
 export function verifyCouponCode(code: string, phone: string, deviceId: string): boolean {
-  const cleanCode = code.trim().toUpperCase();
+  const normalized = cleanDigits(code);
+  const cleanCode = (normalized || (code || '').trim()).toUpperCase();
   const expected = calculateExpectedOtp(phone, deviceId);
   return cleanCode === expected;
 }

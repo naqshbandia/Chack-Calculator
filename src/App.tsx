@@ -17,7 +17,6 @@ import {
   isUserBlocked, 
   syncRemoteBlacklist,
   DEFAULT_SHOP_PROFILE,
-  calculateExpectedOtp,
   computeSectionSubtotal,
 } from './utils/calculator';
 import {
@@ -331,25 +330,42 @@ export default function App() {
     safeStorageSet('userPhone', phone);
     safeStorageSet('appStatus', 'locked');
 
-    // Record in registered users list & sync to live Firestore Admin database (auto-queued if offline)
-    const coupon = calculateExpectedOtp(phone, deviceId);
+    // Record pending registration without generating or exposing any code client-side
     const newEntry: RegisteredUser = {
       name,
       phone,
       deviceId,
       registeredAt: new Date().toLocaleDateString('ur-PK') + ' ' + new Date().toLocaleTimeString(),
-      couponCode: coupon,
+      couponCode: '',
       status: 'pending',
     };
-    const updatedUsers = [newEntry, ...registeredUsers.filter(u => u.phone !== phone)];
+    const updatedUsers = [newEntry, ...registeredUsers.filter((u) => u.phone !== phone)];
     setRegisteredUsers(updatedUsers);
     safeStorageSet('registered_users', JSON.stringify(updatedUsers));
-    void submitCustomerRegistrationToCloud({ name, phone, deviceId, couponCode: coupon });
+    void submitCustomerRegistrationToCloud({ name, phone, deviceId });
   };
 
   const handleUnlock = () => {
     setStatus('unlocked');
     safeStorageSet('appStatus', 'unlocked');
+  };
+
+  const handleExistingCustomerUnlock = (phone: string, name?: string) => {
+    const deviceId = getDeviceId();
+    if (isUserBlocked(phone, deviceId)) {
+      setIsBlocked(true);
+      return;
+    }
+    const existingMatch = registeredUsers.find((u) => u.phone === phone);
+    const resolvedName = (name && name.trim()) || existingMatch?.name || userName || 'کسٹمر';
+    setUserName(resolvedName);
+    setUserPhone(phone);
+    setStatus('unlocked');
+    safeStorageSet('uName', resolvedName);
+    safeStorageSet('userPhone', phone);
+    safeStorageSet('appStatus', 'unlocked');
+    setToastMessage('✅ خوش آمدید! آپ کا لائسنس تصدیق ہو گیا، ایپ کھل گئی ہے۔');
+    setTimeout(() => setToastMessage(''), 4000);
   };
 
   const handleLock = () => {
@@ -709,6 +725,7 @@ export default function App() {
         {status === 'register' && (
           <RegistrationCard
             onRegister={handleRegister}
+            onExistingUnlock={handleExistingCustomerUnlock}
             theme={theme}
           />
         )}

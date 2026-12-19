@@ -38,6 +38,7 @@ import {
   adminDeleteFeedback,
   adminDeleteRegistration,
   adminMarkFeedbackStatus,
+  adminResetLicenseDevice,
   adminSaveCustomerRegistration,
   adminSetBlacklistKey,
   adminToggleUserAccess,
@@ -59,9 +60,9 @@ import {
 } from '../services/firebaseService';
 import { RegisteredUser } from '../types';
 import {
-  calculateExpectedOtp,
   cleanDigits,
   formatWhatsAppPhone,
+  generateSecureLicenseCode,
   openExternalUrl,
   parseWhatsAppRegistrationText,
 } from '../utils/calculator';
@@ -228,6 +229,7 @@ export default function AdminDashboardApp() {
   const [otpName, setOtpName] = useState('');
   const [otpPhone, setOtpPhone] = useState('');
   const [otpDevice, setOtpDevice] = useState('');
+  const [otpCustomCode, setOtpCustomCode] = useState('');
   const [generatedOtp, setGeneratedOtp] = useState('');
   const [isSavingOtpUser, setIsSavingOtpUser] = useState(false);
   const [oldCodeQuery, setOldCodeQuery] = useState('');
@@ -351,7 +353,7 @@ export default function AdminDashboardApp() {
                     title: isSusp
                       ? `⚠️ مشکوک سرگرمی: ${reg.name}`
                       : `نیا کسٹمر (آف لائن دوران): ${reg.name}`,
-                    body: `موبائل: ${reg.phone} • ڈیوائس: ${reg.deviceId} • OTP: ${reg.couponCode}`,
+                    body: `موبائل: ${reg.phone} • ڈیوائس: ${reg.deviceId} • ${reg.couponCode ? `کوڈ: ${reg.couponCode}` : 'منظوری کے انتظار میں'}`,
                     phone: reg.phone,
                     deviceId: reg.deviceId,
                     couponCode: reg.couponCode,
@@ -374,7 +376,7 @@ export default function AdminDashboardApp() {
             id: `reg_add_${reg.id || reg.phone}_${Date.now()}`,
             kind: 'new_registration',
             title: `نیا کسٹمر رجسٹرڈ: ${reg.name}`,
-            body: `موبائل: ${reg.phone} • ڈیوائس: ${reg.deviceId} • OTP: ${reg.couponCode}`,
+            body: `موبائل: ${reg.phone} • ڈیوائس: ${reg.deviceId} • ${reg.couponCode ? `کوڈ: ${reg.couponCode}` : 'منظوری کے انتظار میں'}`,
             phone: reg.phone,
             deviceId: reg.deviceId,
             couponCode: reg.couponCode,
@@ -659,14 +661,53 @@ export default function AdminDashboardApp() {
     }
   };
 
-  const handleDeleteReg = async (regId: string) => {
+  const handleDeleteReg = async (regId: string, user?: RegisteredUser) => {
     setBusyId(regId);
     try {
-      await adminDeleteRegistration(regId);
+      await adminDeleteRegistration(regId, user);
       setConfirmDeleteId(null);
-      showToastMsg('🗑️ ریکارڈ حذف کر دیا گیا۔');
+      showToastMsg('🗑️ ریکارڈ اور لائسنس حذف کر دیا گیا۔');
     } catch (err) {
       showToastMsg(err instanceof Error ? err.message : 'حذف ناکام');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleApproveCustomer = async (user: RegisteredUser) => {
+    const key = user.id || user.phone;
+    setBusyId(`approve_${key}`);
+    try {
+      const code = user.couponCode?.trim() || generateSecureLicenseCode();
+      await adminSaveCustomerRegistration({
+        name: user.name,
+        phone: user.phone,
+        deviceId: user.deviceId,
+        couponCode: code,
+        existingRegId: user.id,
+      });
+      syncLocalCustomerDirectoryMirror({
+        name: user.name,
+        phone: user.phone,
+        deviceId: user.deviceId,
+        couponCode: code,
+      });
+      showToastMsg(`✅ ${user.name} منظور ہو گئے! مستقل لائسنس کوڈ: ${code}`);
+    } catch (err) {
+      showToastMsg(err instanceof Error ? err.message : 'منظوری میں مسئلہ');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleResetDevice = async (user: RegisteredUser) => {
+    const key = user.id || user.phone;
+    setBusyId(`reset_${key}`);
+    try {
+      await adminResetLicenseDevice(user);
+      showToastMsg(`🔓 ${user.name} کی ڈیوائس لاک ری سیٹ ہو گئی — اب وہ نیا فون پر یہی کوڈ لگا سکتے ہیں!`);
+    } catch (err) {
+      showToastMsg(err instanceof Error ? err.message : 'ڈیوائس ری سیٹ ناکام');
     } finally {
       setBusyId(null);
     }
@@ -756,7 +797,7 @@ export default function AdminDashboardApp() {
 
     const phoneDigits = cleanDigits(parsed.phone);
     if (phoneDigits.length >= 5 && parsed.deviceId.trim().length >= 2) {
-      const code = calculateExpectedOtp(parsed.phone, parsed.deviceId);
+      const code = cleanDigits(otpCustomCode) || generateSecureLicenseCode();
       setGeneratedOtp(code);
       await saveGeneratedCustomer(parsed.name, parsed.phone, parsed.deviceId, code);
     } else if (rawText.trim()) {
@@ -787,9 +828,11 @@ export default function AdminDashboardApp() {
       showToastMsg('⚠️ موبائل نمبر اور 4 ہندسوں کی ڈیوائس آئی ڈی دونوں درج کریں۔');
       return;
     }
-    const code = calculateExpectedOtp(otpPhone.trim(), otpDevice.trim());
+    const customDigits = cleanDigits(otpCustomCode) || otpCustomCode.trim();
+    const code = customDigits || generateSecureLicenseCode();
     setGeneratedOtp(code);
     await saveGeneratedCustomer(otpName, otpPhone, otpDevice, code);
+    setOtpCustomCode('');
   };
 
   const markAllAlertsRead = () => {
@@ -1748,6 +1791,21 @@ export default function AdminDashboardApp() {
                         />
                       </div>
 
+                      <div>
+                        <label className="block text-xs font-bold text-[#00ffcc] mb-1">
+                          اپنی مرضی کا یا پرانا کوڈ (اختیاری — خالی چھوڑیں تو نیا 6 ہندسوں کا کوڈ بنے گا)
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={otpCustomCode}
+                          onChange={(e) => setOtpCustomCode(e.target.value)}
+                          placeholder="خالی = نیا محفوظ 6 ہندسوں کا کوڈ"
+                          dir="ltr"
+                          className="w-full py-2.5 px-3 rounded-xl bg-black/70 border border-[#00ffcc]/40 focus:border-[#00ffcc] text-white font-bold text-sm font-mono text-center outline-none placeholder:text-gray-400"
+                        />
+                      </div>
+
                       <button
                         type="submit"
                         disabled={isSavingOtpUser}
@@ -1758,7 +1816,7 @@ export default function AdminDashboardApp() {
                         ) : (
                           <Zap className="w-4 h-4" />
                         )}
-                        <span>{isSavingOtpUser ? 'محفوظ ہو رہا ہے...' : 'کوڈ بنائیں اور محفوظ کریں'}</span>
+                        <span>{isSavingOtpUser ? 'محفوظ ہو رہا ہے...' : 'مستقل لائسنس کوڈ بنائیں اور محفوظ کریں'}</span>
                       </button>
                     </form>
                   </div>
@@ -1792,7 +1850,7 @@ export default function AdminDashboardApp() {
                       ) : (
                         <div className="space-y-2 max-h-64 overflow-y-auto">
                           {oldCodeMatches.map((match, idx) => {
-                            const code = match.couponCode || calculateExpectedOtp(match.phone, match.deviceId);
+                            const code = match.couponCode?.trim() || '';
                             return (
                               <div
                                 key={match.id || `${match.phone}_${match.deviceId}_${idx}`}
@@ -1804,26 +1862,41 @@ export default function AdminDashboardApp() {
                                     {match.phone} • ID: <span className="text-[#00ffcc]">{match.deviceId}</span>
                                   </div>
                                   <div className="text-[11px] text-gray-300">
-                                    پرانا کوڈ: <span className="font-mono font-black text-sm text-[#00ffcc]">{code}</span>
+                                    محفوظ کوڈ:{' '}
+                                    <span className="font-mono font-black text-sm text-[#00ffcc]">
+                                      {code || 'ابھی جاری نہیں ہوا'}
+                                    </span>
                                   </div>
                                 </div>
                                 <div className="flex items-center gap-1.5 shrink-0">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleCopy(code)}
-                                    className="px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-white rounded-lg font-bold flex items-center gap-1 cursor-pointer"
-                                  >
-                                    {copiedCode === code ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                                    <span>کاپی</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSendWhatsAppOtp(match.phone, code, match.name)}
-                                    className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg font-bold flex items-center gap-1 cursor-pointer"
-                                  >
-                                    <MessageCircle className="w-3.5 h-3.5 fill-current" />
-                                    <span>واٹس ایپ</span>
-                                  </button>
+                                  {code ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleCopy(code)}
+                                        className="px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-white rounded-lg font-bold flex items-center gap-1 cursor-pointer"
+                                      >
+                                        {copiedCode === code ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                                        <span>کاپی</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSendWhatsAppOtp(match.phone, code, match.name)}
+                                        className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg font-bold flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <MessageCircle className="w-3.5 h-3.5 fill-current" />
+                                        <span>واٹس ایپ</span>
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleApproveCustomer(match)}
+                                      className="px-2.5 py-1.5 bg-[#ffd700] text-black rounded-lg font-black cursor-pointer"
+                                    >
+                                      منظور کریں
+                                    </button>
+                                  )}
                                 </div>
                               </div>
                             );
@@ -1965,33 +2038,66 @@ export default function AdminDashboardApp() {
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                         <div className="flex items-center gap-1.5">
-                          <span className="text-[11px] text-gray-300">OTP کوڈ:</span>
-                          <span className="font-mono font-black text-sm text-[#00ffcc] bg-black/60 px-2 py-0.5 rounded border border-[#00ffcc]/30">
-                            {user.couponCode}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(user.couponCode)}
-                            className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
-                            title="کوڈ کاپی کریں"
-                          >
-                            {copiedCode === user.couponCode ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-400" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5" />
-                            )}
-                          </button>
+                          <span className="text-[11px] text-gray-300">لائسنس کوڈ:</span>
+                          {user.couponCode ? (
+                            <>
+                              <span className="font-mono font-black text-sm text-[#00ffcc] bg-black/60 px-2 py-0.5 rounded border border-[#00ffcc]/30">
+                                {user.couponCode}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleCopy(user.couponCode)}
+                                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                                title="کوڈ کاپی کریں"
+                              >
+                                {copiedCode === user.couponCode ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </>
+                          ) : (
+                            <span className="text-[11px] font-bold text-amber-300 bg-amber-950/60 border border-amber-500/40 px-2 py-0.5 rounded">
+                              منظوری کے انتظار میں
+                            </span>
+                          )}
                         </div>
 
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleSendWhatsAppOtp(user.phone, user.couponCode, user.name)}
-                            className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[11px] font-black flex items-center gap-1 cursor-pointer"
-                          >
-                            <MessageCircle className="w-3.5 h-3.5 fill-current" />
-                            <span>واٹس ایپ کوڈ</span>
-                          </button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {!user.couponCode ? (
+                            <button
+                              type="button"
+                              disabled={busyId === `approve_${regKey}`}
+                              onClick={() => void handleApproveCustomer(user)}
+                              className="px-3 py-1.5 bg-gradient-to-r from-[#ffd700] to-[#eab308] hover:brightness-105 text-black rounded-xl text-[11px] font-black flex items-center gap-1 cursor-pointer"
+                            >
+                              <KeyRound className="w-3.5 h-3.5" />
+                              <span>{busyId === `approve_${regKey}` ? 'بن رہا ہے...' : 'منظور کریں اور کوڈ بنائیں'}</span>
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleSendWhatsAppOtp(user.phone, user.couponCode, user.name)}
+                                className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-[11px] font-black flex items-center gap-1 cursor-pointer"
+                              >
+                                <MessageCircle className="w-3.5 h-3.5 fill-current" />
+                                <span>واٹس ایپ کوڈ</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={busyId === `reset_${regKey}`}
+                                onClick={() => void handleResetDevice(user)}
+                                className="px-2.5 py-1.5 bg-sky-700 hover:bg-sky-600 text-white rounded-xl text-[11px] font-black flex items-center gap-1 cursor-pointer"
+                                title="نئے موبائل کے لیے ڈیوائس لاک ری سیٹ کریں"
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                <span>ڈیوائس ری سیٹ</span>
+                              </button>
+                            </>
+                          )}
 
                           <button
                             type="button"
@@ -2012,7 +2118,7 @@ export default function AdminDashboardApp() {
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                onClick={() => handleDeleteReg(user.id!)}
+                                onClick={() => handleDeleteReg(user.id!, user)}
                                 className="px-2 py-1.5 bg-rose-700 text-white rounded-xl text-[10px] font-black cursor-pointer"
                               >
                                 پکا حذف؟

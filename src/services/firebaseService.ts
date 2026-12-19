@@ -24,7 +24,7 @@ import {
 } from 'firebase/auth';
 import { ADMIN_ALLOWED_EMAIL, auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
 import { CloudRegistrationStatus, RegisteredUser, RuntimePlatform } from '../types';
-import { calculateExpectedOtp, cleanDigits } from '../utils/calculator';
+import { cleanDigits, generateSecureLicenseCode } from '../utils/calculator';
 
 export const ADMIN_EMAIL = ADMIN_ALLOWED_EMAIL;
 const REMOTE_BLACKLIST_CACHE_KEY = 'remote_admin_blacklist';
@@ -53,6 +53,13 @@ export function getRegistrationDocId(phone: string, deviceId: string): string {
   const pPart = (digits.length >= 10 ? digits.slice(-10) : digits) || '00000';
   const dPart = sanitizeRuleId(deviceId) || '0000';
   return `reg_${pPart}_${dPart}`.slice(0, 120);
+}
+
+export function getLicenseDocId(phone: string, code: string): string {
+  const digits = cleanDigits(phone);
+  const pPart = (digits.length >= 10 ? digits.slice(-10) : digits) || '00000';
+  const cPart = sanitizeRuleId(cleanDigits(code) || code).slice(0, 24);
+  return `lic_${pPart}_${cPart}`.slice(0, 64);
 }
 
 export function buildBlacklistKeys(phone: string, deviceId?: string): string[] {
@@ -91,14 +98,6 @@ interface PendingRegSync {
   name: string;
   phone: string;
   deviceId: string;
-  couponCode: string;
-}
-
-interface PendingUnlockSync {
-  name: string;
-  phone: string;
-  deviceId: string;
-  enteredCode: string;
 }
 
 function savePendingSync(key: string, data: unknown): void {
@@ -121,7 +120,6 @@ export async function submitCustomerRegistrationToCloud(params: {
   name: string;
   phone: string;
   deviceId: string;
-  couponCode: string;
 }): Promise<void> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     savePendingSync(PENDING_REG_SYNC_KEY, params);
@@ -140,7 +138,6 @@ export async function submitCustomerRegistrationToCloud(params: {
       name: safeName,
       phone: safePhone,
       deviceId: cleanDev,
-      couponCode: (params.couponCode || '').slice(0, 32),
       status: 'pending',
       platform,
       attempts: 0,
@@ -149,13 +146,12 @@ export async function submitCustomerRegistrationToCloud(params: {
     });
     clearPendingSync(PENDING_REG_SYNC_KEY);
   } catch (err) {
-    // If doc already exists, rules reject create; try safe non-blocked status refresh update
+    // If doc already exists, rules allow refreshing non-blocked pending status without touching couponCode
     try {
       await updateDoc(doc(db, 'registrations', regId), {
         status: 'pending',
         platform,
         attempts: 0,
-        couponCode: (params.couponCode || '').slice(0, 32),
         updatedAt: serverTimestamp(),
       });
       clearPendingSync(PENDING_REG_SYNC_KEY);
@@ -166,62 +162,105 @@ export async function submitCustomerRegistrationToCloud(params: {
   }
 }
 
-export async function recordCustomerUnlockSuccess(
-  name: string,
-  phone: string,
-  deviceId: string,
-  enteredCode: string
-): Promise<void> {
-  const payload: PendingUnlockSync = { name, phone, deviceId, enteredCode };
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    savePendingSync(PENDING_UNLOCK_SYNC_KEY, payload);
-    return;
-  }
-  const regId = getRegistrationDocId(phone, deviceId);
-  const cleanDev = sanitizeRuleId(deviceId).slice(0, 32) || '0000';
-  const platform = detectRuntimePlatform();
-  const safeCode = (enteredCode || calculateExpectedOtp(phone, deviceId)).trim().slice(0, 32);
-
-  try {
-    await updateDoc(doc(db, 'registrations', regId), {
-      status: 'verified',
-      platform,
-      couponCode: safeCode,
-      updatedAt: serverTimestamp(),
-    });
-    clearPendingSync(PENDING_UNLOCK_SYNC_KEY);
-    clearPendingSync(PENDING_REG_SYNC_KEY);
-  } catch {
-    // If user registered while offline and is now unlocking online, create first then verify
-    try {
-      await setDoc(doc(db, 'registrations', regId), {
-        id: regId,
-        name: (name || 'کسٹمر').trim().slice(0, 100),
-        phone: (phone || '00000').trim().slice(0, 25),
-        deviceId: cleanDev,
-        couponCode: safeCode,
-        status: 'pending',
-        platform,
-        attempts: 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      await updateDoc(doc(db, 'registrations', regId), {
-        status: 'verified',
-        platform,
-        couponCode: safeCode,
-        updatedAt: serverTimestamp(),
-      });
-      clearPendingSync(PENDING_UNLOCK_SYNC_KEY);
-      clearPendingSync(PENDING_REG_SYNC_KEY);
-    } catch {
-      savePendingSync(PENDING_UNLOCK_SYNC_KEY, payload);
-    }
-  }
+export interface LicenseVerificationResult {
+  ok: boolean;
+  reason?: 'offline' | 'invalid' | 'revoked' | 'device_mismatch' | 'error';
+  message?: string;
+  code?: string;
 }
 
 /**
- * Automatically retries any registration or unlock status queued while offline.
+ * Verifies an admin-issued permanent license code against Firestore /licenses/{licId}
+ * and permanently binds it to this single device ID on first unlock.
+ */
+export async function verifyAndBindLicenseOnline(
+  phone: string,
+  enteredCode: string,
+  deviceId: string
+): Promise<LicenseVerificationResult> {
+  const normalizedCode = cleanDigits(enteredCode) || (enteredCode || '').trim();
+  if (!normalizedCode || normalizedCode.length < 4) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: 'براہ کرم اپنا درست 6 ہندسوں کا لائسنس کوڈ درج کریں۔',
+    };
+  }
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return {
+      ok: false,
+      reason: 'offline',
+      message:
+        'پہلی بار کوڈ تصدیق کرنے کے لیے انٹرنیٹ آن کریں؛ ایک بار ان لاک ہونے کے بعد ایپ زندگی بھر آف لائن چلے گی۔',
+    };
+  }
+
+  const licId = getLicenseDocId(phone, normalizedCode);
+  const cleanDev = sanitizeRuleId(deviceId).slice(0, 32) || '0000';
+  const ref = doc(db, 'licenses', licId);
+
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: 'غلط کوڈ یا موبائل نمبر! فیس ادا کر کے واٹس ایپ (03329106002) سے اپنا درست کوڈ حاصل کریں۔',
+      };
+    }
+
+    const data = snap.data() as Record<string, unknown>;
+    if (data.active !== true) {
+      return {
+        ok: false,
+        reason: 'revoked',
+        message: 'یہ کوڈ بلاک یا غیر فعال کر دیا گیا ہے۔ براہ کرم ایڈمن (03329106002) سے رابطہ کریں۔',
+      };
+    }
+
+    const boundDeviceId = typeof data.boundDeviceId === 'string' ? data.boundDeviceId.trim() : '';
+    if (boundDeviceId && boundDeviceId !== cleanDev) {
+      return {
+        ok: false,
+        reason: 'device_mismatch',
+        message:
+          'یہ کوڈ پہلے ہی دوسرے موبائل پر استعمال ہو چکا ہے! اگر آپ نے نیا فون لیا ہے تو ایڈمن (03329106002) سے ڈیوائس ری سیٹ کروائیں۔',
+      };
+    }
+
+    if (!boundDeviceId) {
+      await updateDoc(ref, {
+        boundDeviceId: cleanDev,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    clearPendingSync(PENDING_UNLOCK_SYNC_KEY);
+    clearPendingSync(PENDING_REG_SYNC_KEY);
+    return { ok: true, code: normalizedCode };
+  } catch (err) {
+    console.warn('License verification failed:', err);
+    return {
+      ok: false,
+      reason: 'error',
+      message: 'تصدیق کے دوران نیٹ ورک مسئلہ پیش آیا۔ براہ کرم دوبارہ کوشش کریں۔',
+    };
+  }
+}
+
+export async function recordCustomerUnlockSuccess(
+  _name: string,
+  _phone: string,
+  _deviceId: string,
+  _enteredCode: string
+): Promise<void> {
+  clearPendingSync(PENDING_UNLOCK_SYNC_KEY);
+  clearPendingSync(PENDING_REG_SYNC_KEY);
+}
+
+/**
+ * Automatically retries any registration queued while offline.
  */
 export async function flushPendingCloudSyncs(): Promise<void> {
   if (typeof window === 'undefined' || (typeof navigator !== 'undefined' && !navigator.onLine)) {
@@ -229,20 +268,6 @@ export async function flushPendingCloudSyncs(): Promise<void> {
   }
 
   try {
-    const rawUnlock = localStorage.getItem(PENDING_UNLOCK_SYNC_KEY);
-    if (rawUnlock) {
-      const unlock = JSON.parse(rawUnlock) as PendingUnlockSync;
-      if (unlock && unlock.phone && unlock.deviceId) {
-        await recordCustomerUnlockSuccess(
-          unlock.name,
-          unlock.phone,
-          unlock.deviceId,
-          unlock.enteredCode
-        );
-        return;
-      }
-    }
-
     const rawReg = localStorage.getItem(PENDING_REG_SYNC_KEY);
     if (rawReg) {
       const reg = JSON.parse(rawReg) as PendingRegSync;
@@ -282,7 +307,6 @@ export async function recordCustomerFailedAttempt(
         name: (name || 'کسٹمر').trim().slice(0, 100),
         phone: (phone || '00000').trim().slice(0, 25),
         deviceId: cleanDev,
-        couponCode: calculateExpectedOtp(phone, deviceId),
         status: 'pending',
         platform,
         attempts: 0,
@@ -481,7 +505,7 @@ function mapRegistrationDoc(id: string, data: Record<string, unknown>): Register
     name: String(data.name || 'کسٹمر'),
     phone,
     deviceId,
-    couponCode: String(data.couponCode || calculateExpectedOtp(phone, deviceId)),
+    couponCode: data.couponCode ? String(data.couponCode) : '',
     registeredAt: tsInfo.label,
     updatedAtMs: tsInfo.ms,
     status,
@@ -653,7 +677,7 @@ export async function adminToggleUserAccess(
         name: (user.name || 'کسٹمر').slice(0, 100),
         phone: (user.phone || '00000').slice(0, 25),
         deviceId: sanitizeRuleId(user.deviceId).slice(0, 32) || '0000',
-        couponCode: (user.couponCode || calculateExpectedOtp(user.phone, user.deviceId)).slice(0, 32),
+        couponCode: (user.couponCode || '').slice(0, 32),
         status: shouldBlock ? 'blocked' : 'verified',
         platform: user.platform || 'WEB',
         attempts: user.attempts || 0,
@@ -665,12 +689,69 @@ export async function adminToggleUserAccess(
     }
     void err;
   }
+
+  // 3. Sync license active state when a license code exists
+  if (user.couponCode && user.couponCode.trim()) {
+    const licId = getLicenseDocId(user.phone, user.couponCode);
+    const licRef = doc(db, 'licenses', licId);
+    try {
+      const snap = await getDoc(licRef);
+      if (snap.exists()) {
+        await updateDoc(licRef, {
+          active: !shouldBlock,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // ignore missing legacy license doc
+    }
+  }
 }
 
-export async function adminDeleteRegistration(regId: string): Promise<void> {
+export async function adminResetLicenseDevice(user: RegisteredUser): Promise<void> {
+  if (!user.couponCode || !user.couponCode.trim()) {
+    throw new Error('اس کسٹمر کے لیے ابھی کوئی مستقل لائسنس کوڈ جاری نہیں ہوا۔');
+  }
+  const licId = getLicenseDocId(user.phone, user.couponCode);
+  const path = `licenses/${licId}`;
+  const licRef = doc(db, 'licenses', licId);
+  try {
+    const snap = await getDoc(licRef);
+    if (snap.exists()) {
+      await updateDoc(licRef, {
+        boundDeviceId: '',
+        active: user.status !== 'blocked',
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(licRef, {
+        id: licId,
+        active: user.status !== 'blocked',
+        boundDeviceId: '',
+        regId: user.id || getRegistrationDocId(user.phone, user.deviceId),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function adminDeleteRegistration(
+  regId: string,
+  user?: { phone?: string; couponCode?: string }
+): Promise<void> {
   const path = `registrations/${regId}`;
   try {
     await deleteDoc(doc(db, 'registrations', regId));
+    if (user?.phone && user?.couponCode) {
+      const licId = getLicenseDocId(user.phone, user.couponCode);
+      try {
+        await deleteDoc(doc(db, 'licenses', licId));
+      } catch {
+        // ignore missing license doc
+      }
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
@@ -681,6 +762,7 @@ export async function adminSaveCustomerRegistration(params: {
   phone: string;
   deviceId: string;
   couponCode?: string;
+  existingRegId?: string;
 }): Promise<{ regId: string; couponCode: string; isNew: boolean }> {
   const safePhone = params.phone.trim().slice(0, 25);
   const cleanDev = sanitizeRuleId(params.deviceId).slice(0, 32);
@@ -692,42 +774,65 @@ export async function adminSaveCustomerRegistration(params: {
   }
 
   const safeName = (params.name || '').trim().slice(0, 100) || `کسٹمر (${safePhone})`;
-  const code = (params.couponCode || calculateExpectedOtp(safePhone, cleanDev)).trim().slice(0, 32);
-  const regId = getRegistrationDocId(safePhone, cleanDev);
+  const providedCode = cleanDigits(params.couponCode || '') || (params.couponCode || '').trim();
+  const code = (providedCode || generateSecureLicenseCode()).slice(0, 32);
+  const regId = params.existingRegId || getRegistrationDocId(safePhone, cleanDev);
   const path = `registrations/${regId}`;
   const ref = doc(db, 'registrations', regId);
+  const licId = getLicenseDocId(safePhone, code);
+  const licRef = doc(db, 'licenses', licId);
 
   try {
+    let isNew = true;
+    let isBlocked = false;
     const snap = await getDoc(ref);
     if (snap.exists()) {
+      isNew = false;
       const existingData = snap.data() as Record<string, unknown>;
       const currentStatus = String(existingData.status || 'pending');
-      const nextStatus: CloudRegistrationStatus =
-        currentStatus === 'blocked' ? 'blocked' : 'verified';
+      isBlocked = currentStatus === 'blocked';
       await updateDoc(ref, {
         name: safeName,
         phone: safePhone,
         deviceId: cleanDev,
         couponCode: code,
-        status: nextStatus,
+        status: isBlocked ? 'blocked' : 'verified',
         updatedAt: serverTimestamp(),
       });
-      return { regId, couponCode: code, isNew: false };
+    } else {
+      await setDoc(ref, {
+        id: regId,
+        name: safeName,
+        phone: safePhone,
+        deviceId: cleanDev,
+        couponCode: code,
+        status: 'verified',
+        platform: detectRuntimePlatform(),
+        attempts: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
     }
 
-    await setDoc(ref, {
-      id: regId,
-      name: safeName,
-      phone: safePhone,
-      deviceId: cleanDev,
-      couponCode: code,
-      status: 'verified',
-      platform: detectRuntimePlatform(),
-      attempts: 0,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    return { regId, couponCode: code, isNew: true };
+    // Create or update zero-PII license document so customer can unlock & survive reinstalls
+    const licSnap = await getDoc(licRef);
+    if (licSnap.exists()) {
+      await updateDoc(licRef, {
+        active: !isBlocked,
+        regId,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(licRef, {
+        id: licId,
+        active: !isBlocked,
+        boundDeviceId: '',
+        regId,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    return { regId, couponCode: code, isNew };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
     return { regId, couponCode: code, isNew: false };

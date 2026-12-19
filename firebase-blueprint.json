@@ -62,7 +62,7 @@
         },
         "couponCode": {
           "type": "string",
-          "description": "Expected or submitted coupon code",
+          "description": "Admin-issued permanent 6-digit license code (never generated client-side)",
           "maxLength": 32
         },
         "status": {
@@ -251,6 +251,42 @@
         }
       },
       "required": ["key", "blocked", "updatedAt"]
+    },
+    "LicenseKey": {
+      "title": "LicenseKey",
+      "description": "Zero-PII admin-issued license key keyed by phone last 10 digits and secret code, bound to a single device ID on first unlock.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Exact lookup key in format lic_<phoneLast10>_<code>",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this license key is currently active and allowed to unlock"
+        },
+        "boundDeviceId": {
+          "type": "string",
+          "description": "Single device ID bound on first unlock; empty string means unbound or reset by admin",
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "regId": {
+          "type": "string",
+          "description": "Associated registration document ID",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of license issue, device bind, reset, or status change"
+        }
+      },
+      "required": ["id", "active", "updatedAt"]
     }
   },
   "firestore": {
@@ -281,6 +317,10 @@
     "/blacklist/{entryId}": {
       "schema": { "$ref": "#/entities/BlacklistEntry" },
       "description": "Remote blacklist flags checked by customer apps and managed by admin"
+    },
+    "/licenses/{licenseId}": {
+      "schema": { "$ref": "#/entities/LicenseKey" },
+      "description": "Zero-PII admin-issued permanent license keys for single-device verification"
     }
   }
 }

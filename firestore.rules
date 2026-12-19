@@ -99,6 +99,16 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidLicenseKey(data, licenseId) {
+      return data.keys().hasAll(['id', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'active', 'boundDeviceId', 'regId', 'updatedAt'])
+        && data.id is string && data.id == licenseId && data.id.size() >= 8 && data.id.size() <= 64 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.active is bool
+        && (!('boundDeviceId' in data) || (data.boundDeviceId is string && data.boundDeviceId.size() <= 32 && data.boundDeviceId.matches('^[a-zA-Z0-9_\\-]*$')))
+        && (!('regId' in data) || (data.regId is string && data.regId.size() <= 128 && data.regId.matches('^[a-zA-Z0-9_\\-]+$')))
+        && data.updatedAt is timestamp;
+    }
+
     // ==================== COLLECTION RULES ====================
 
     // 1. Admin profiles (strictly verified admin mirakhel2023@gmail.com)
@@ -128,7 +138,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isAdmin()
-          || (incoming().status == 'pending' && !('adminNote' in incoming()))
+          || (incoming().status == 'pending' && !('adminNote' in incoming()) && !('couponCode' in incoming()))
         );
 
       allow update: if isValidId(registrationId)
@@ -143,8 +153,8 @@ service cloud.firestore {
             && incoming().name == existing().name
             && incoming().phone == existing().phone
             && incoming().deviceId == existing().deviceId
-            && incoming().status in ['pending', 'verified', 'suspicious']
-            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'attempts', 'platform', 'updatedAt', 'couponCode'])
+            && incoming().status in ['pending', 'suspicious']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'attempts', 'platform', 'updatedAt'])
           )
         );
 
@@ -236,6 +246,32 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['blocked', 'updatedAt']);
       allow delete: if isValidId(entryId) && isAdmin();
+    }
+
+    // 8. Admin-issued License Keys (Zero-PII: exact single-doc get for verification, one-time device bind, list/create/revoke strictly Admin-only)
+    match /licenses/{licenseId} {
+      allow get: if isValidId(licenseId);
+      allow list: if isAdmin();
+      allow create: if isValidId(licenseId)
+        && isAdmin()
+        && isValidLicenseKey(incoming(), licenseId)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(licenseId)
+        && isValidLicenseKey(incoming(), licenseId)
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().active == true
+            && (!('boundDeviceId' in existing()) || existing().boundDeviceId == '')
+            && incoming().active == existing().active
+            && ('boundDeviceId' in incoming())
+            && incoming().boundDeviceId.size() >= 2
+            && incoming().diff(existing()).affectedKeys().hasOnly(['boundDeviceId', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(licenseId) && isAdmin();
     }
   }
 }
