@@ -1024,7 +1024,10 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
   const generateA4PdfBlob = async (): Promise<{ blob: Blob; filename: string; url: string }> => {
     if (document.fonts) {
       try {
-        await document.fonts.ready;
+        await Promise.race([
+          document.fonts.ready,
+          new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+        ]);
       } catch {
         // ignore
       }
