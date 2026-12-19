@@ -709,7 +709,6 @@ export default function App() {
         {status === 'register' && (
           <RegistrationCard
             onRegister={handleRegister}
-            onOpenAPKModal={() => setIsAPKModalOpen(true)}
             theme={theme}
           />
         )}
