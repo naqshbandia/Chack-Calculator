@@ -53,16 +53,33 @@ export const DEFAULT_SHOP_PROFILE: ShopProfile = {
   businessTagline: "ہمارے ہاں ہر قسم کی ناڑی، کانا، پشاوری چک اور معیاری کٹنگ کی لکڑی مناسب ریٹ پر دستیاب ہے۔",
 };
 
+const DEVICE_ID_STORAGE_KEY = 'ah_device_id';
+
 export function getDeviceId(): string {
   if (typeof window === 'undefined') return "1001";
+  try {
+    const saved = localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+    if (saved && /^\d{4}$/.test(saved)) {
+      return saved;
+    }
+  } catch {
+    // ignore storage access errors
+  }
+
   const info = (navigator.userAgent || "") + (window.screen?.width || 360) + (window.screen?.height || 640);
   let hash = 0;
   for (let i = 0; i < info.length; i++) {
     hash = ((hash << 5) - hash) + info.charCodeAt(i);
     hash |= 0;
   }
-  const clean = Math.abs(hash).toString().slice(-4);
-  return clean.padStart(4, "0");
+  const clean = Math.abs(hash).toString().slice(-4).padStart(4, "0");
+
+  try {
+    localStorage.setItem(DEVICE_ID_STORAGE_KEY, clean);
+  } catch {
+    // ignore quota errors
+  }
+  return clean;
 }
 
 export function cleanDigits(str: string): string {

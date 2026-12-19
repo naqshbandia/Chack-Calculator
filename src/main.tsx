@@ -15,10 +15,10 @@ if (typeof window !== 'undefined') {
   }
 }
 
-void initFirebase().finally(() => {
-  createRoot(document.getElementById('root')!).render(
-    <ErrorBoundary>
-      <App />
-    </ErrorBoundary>
-  );
-});
+void initFirebase();
+
+createRoot(document.getElementById('root')!).render(
+  <ErrorBoundary>
+    <App />
+  </ErrorBoundary>
+);

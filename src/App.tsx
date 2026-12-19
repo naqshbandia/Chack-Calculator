@@ -22,6 +22,7 @@ import {
 } from './utils/calculator';
 import {
   checkRemoteDeviceBlocked,
+  flushPendingCloudSyncs,
   submitCustomerRegistrationToCloud,
 } from './services/firebaseService';
 import { MessageCircle, ShieldAlert, RotateCcw, RefreshCw, ArrowDown } from 'lucide-react';
@@ -117,6 +118,7 @@ export default function App() {
   // Load initial local data
   useEffect(() => {
     const runFullBlockSync = async (phoneVal: string) => {
+      await flushPendingCloudSyncs();
       await syncRemoteBlacklist();
       await checkRemoteDeviceBlocked(phoneVal, getDeviceId());
       checkBlockStatus(phoneVal);
@@ -308,6 +310,14 @@ export default function App() {
     }
   };
 
+  const safeStorageSet = (key: string, value: string) => {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      // Prevent crashes if device storage is full while offline
+    }
+  };
+
   const handleRegister = (name: string, phone: string) => {
     const deviceId = getDeviceId();
     if (isUserBlocked(phone, deviceId)) {
@@ -317,11 +327,11 @@ export default function App() {
     setUserName(name);
     setUserPhone(phone);
     setStatus('locked');
-    localStorage.setItem('uName', name);
-    localStorage.setItem('userPhone', phone);
-    localStorage.setItem('appStatus', 'locked');
+    safeStorageSet('uName', name);
+    safeStorageSet('userPhone', phone);
+    safeStorageSet('appStatus', 'locked');
 
-    // Record in registered users list & sync to live Firestore Admin database
+    // Record in registered users list & sync to live Firestore Admin database (auto-queued if offline)
     const coupon = calculateExpectedOtp(phone, deviceId);
     const newEntry: RegisteredUser = {
       name,
@@ -333,18 +343,18 @@ export default function App() {
     };
     const updatedUsers = [newEntry, ...registeredUsers.filter(u => u.phone !== phone)];
     setRegisteredUsers(updatedUsers);
-    localStorage.setItem('registered_users', JSON.stringify(updatedUsers));
+    safeStorageSet('registered_users', JSON.stringify(updatedUsers));
     void submitCustomerRegistrationToCloud({ name, phone, deviceId, couponCode: coupon });
   };
 
   const handleUnlock = () => {
     setStatus('unlocked');
-    localStorage.setItem('appStatus', 'unlocked');
+    safeStorageSet('appStatus', 'unlocked');
   };
 
   const handleLock = () => {
     setStatus('locked');
-    localStorage.setItem('appStatus', 'locked');
+    safeStorageSet('appStatus', 'locked');
     setToastMessage('🔒 ایپ لاک کر دی گئی ہے۔');
     setTimeout(() => setToastMessage(''), 3000);
   };
@@ -354,10 +364,14 @@ export default function App() {
   };
 
   const confirmAndExecuteReset = () => {
-    localStorage.removeItem('appStatus');
-    localStorage.removeItem('uName');
-    localStorage.removeItem('userPhone');
-    localStorage.removeItem('calculatorData');
+    try {
+      localStorage.removeItem('appStatus');
+      localStorage.removeItem('uName');
+      localStorage.removeItem('userPhone');
+      localStorage.removeItem('calculatorData');
+    } catch {
+      // ignore
+    }
     setStatus('register');
     setUserName('');
     setUserPhone('');
@@ -375,7 +389,7 @@ export default function App() {
 
   const handleSaveShopProfile = (newProfile: ShopProfile) => {
     setShopProfile(newProfile);
-    localStorage.setItem('shop_profile', JSON.stringify(newProfile));
+    safeStorageSet('shop_profile', JSON.stringify(newProfile));
   };
 
   const handleQuantityChange = (index: number, val: string) => {
@@ -511,11 +525,11 @@ export default function App() {
     const newBill = getActiveBillData();
     const updated = [newBill, ...savedBills];
     setSavedBills(updated);
-    localStorage.setItem('savedBills', JSON.stringify(updated));
+    safeStorageSet('savedBills', JSON.stringify(updated));
 
     const nextCounter = billCounter + 1;
     setBillCounter(nextCounter);
-    localStorage.setItem('billCounter', String(nextCounter));
+    safeStorageSet('billCounter', String(nextCounter));
 
     setToastMessage(`✅ بل نمبر #${newBill.billNo} محفوظ کر لیا گیا۔ نیا بل نمبر #${String(nextCounter).padStart(6, '0')} شروع ہے۔`);
     setTimeout(() => setToastMessage(''), 4000);
@@ -524,12 +538,12 @@ export default function App() {
   const handleDeleteBill = (id: string) => {
     const updated = savedBills.filter((b) => b.id !== id);
     setSavedBills(updated);
-    localStorage.setItem('savedBills', JSON.stringify(updated));
+    safeStorageSet('savedBills', JSON.stringify(updated));
   };
 
   const handleClearAllBills = () => {
     setSavedBills([]);
-    localStorage.setItem('savedBills', '[]');
+    safeStorageSet('savedBills', '[]');
   };
 
   const handleOpenCurrentPrint = () => {

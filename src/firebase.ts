@@ -8,8 +8,6 @@ import {
 } from 'firebase/auth';
 import {
   getFirestore,
-  doc,
-  getDocFromServer,
   Firestore,
 } from 'firebase/firestore';
 import fallbackFirebaseConfig from '../firebase-applet-config.json';
@@ -58,10 +56,15 @@ async function fetchRuntimeConfig(): Promise<FirebaseAppletConfig> {
   if (typeof window === 'undefined' || typeof fetch !== 'function') {
     return activeConfig;
   }
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId = controller
+    ? window.setTimeout(() => controller.abort(), 3000)
+    : null;
   try {
     const res = await fetch('./firebase-applet-config.json', {
       cache: 'no-store',
       credentials: 'same-origin',
+      ...(controller ? { signal: controller.signal } : {}),
     });
     if (res.ok) {
       const json = (await res.json()) as Partial<FirebaseAppletConfig>;
@@ -70,7 +73,9 @@ async function fetchRuntimeConfig(): Promise<FirebaseAppletConfig> {
       }
     }
   } catch {
-    // Fallback to bundled config when offline or during non-HTTP contexts
+    // Fallback to bundled config when offline, timed out, or during non-HTTP contexts
+  } finally {
+    if (timeoutId !== null) window.clearTimeout(timeoutId);
   }
   return activeConfig;
 }
@@ -101,7 +106,6 @@ export async function initFirebase(): Promise<FirebaseAppletConfig> {
       // Ignore environments restricting indexedDB/localStorage persistence
     }
 
-    void testConnection();
     return activeConfig;
   })();
 
@@ -158,17 +162,4 @@ export function handleFirestoreError(
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
-}
-
-async function testConnection() {
-  if (typeof window === 'undefined' || (typeof navigator !== 'undefined' && !navigator.onLine)) {
-    return;
-  }
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
 }

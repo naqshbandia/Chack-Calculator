@@ -84,13 +84,49 @@ function formatTs(ts: unknown): { label: string; ms: number } {
 
 // ==================== CUSTOMER REGISTRATION & TELEMETRY ====================
 
+const PENDING_REG_SYNC_KEY = 'ah_pending_reg_sync';
+const PENDING_UNLOCK_SYNC_KEY = 'ah_pending_unlock_sync';
+
+interface PendingRegSync {
+  name: string;
+  phone: string;
+  deviceId: string;
+  couponCode: string;
+}
+
+interface PendingUnlockSync {
+  name: string;
+  phone: string;
+  deviceId: string;
+  enteredCode: string;
+}
+
+function savePendingSync(key: string, data: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(data));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearPendingSync(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
+
 export async function submitCustomerRegistrationToCloud(params: {
   name: string;
   phone: string;
   deviceId: string;
   couponCode: string;
 }): Promise<void> {
-  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    savePendingSync(PENDING_REG_SYNC_KEY, params);
+    return;
+  }
   const regId = getRegistrationDocId(params.phone, params.deviceId);
   const cleanDev = sanitizeRuleId(params.deviceId).slice(0, 32) || '0000';
   const safeName = params.name.trim().slice(0, 100) || 'Customer';
@@ -111,6 +147,7 @@ export async function submitCustomerRegistrationToCloud(params: {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    clearPendingSync(PENDING_REG_SYNC_KEY);
   } catch (err) {
     // If doc already exists, rules reject create; try safe non-blocked status refresh update
     try {
@@ -121,8 +158,10 @@ export async function submitCustomerRegistrationToCloud(params: {
         couponCode: (params.couponCode || '').slice(0, 32),
         updatedAt: serverTimestamp(),
       });
+      clearPendingSync(PENDING_REG_SYNC_KEY);
     } catch {
-      console.warn('Cloud registration sync deferred (offline or already blocked):', path, err);
+      savePendingSync(PENDING_REG_SYNC_KEY, params);
+      console.warn('Cloud registration sync queued for next online session:', path, err);
     }
   }
 }
@@ -133,7 +172,11 @@ export async function recordCustomerUnlockSuccess(
   deviceId: string,
   enteredCode: string
 ): Promise<void> {
-  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  const payload: PendingUnlockSync = { name, phone, deviceId, enteredCode };
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    savePendingSync(PENDING_UNLOCK_SYNC_KEY, payload);
+    return;
+  }
   const regId = getRegistrationDocId(phone, deviceId);
   const cleanDev = sanitizeRuleId(deviceId).slice(0, 32) || '0000';
   const platform = detectRuntimePlatform();
@@ -146,6 +189,8 @@ export async function recordCustomerUnlockSuccess(
       couponCode: safeCode,
       updatedAt: serverTimestamp(),
     });
+    clearPendingSync(PENDING_UNLOCK_SYNC_KEY);
+    clearPendingSync(PENDING_REG_SYNC_KEY);
   } catch {
     // If user registered while offline and is now unlocking online, create first then verify
     try {
@@ -167,9 +212,46 @@ export async function recordCustomerUnlockSuccess(
         couponCode: safeCode,
         updatedAt: serverTimestamp(),
       });
+      clearPendingSync(PENDING_UNLOCK_SYNC_KEY);
+      clearPendingSync(PENDING_REG_SYNC_KEY);
     } catch {
-      // ignore offline or blocked
+      savePendingSync(PENDING_UNLOCK_SYNC_KEY, payload);
     }
+  }
+}
+
+/**
+ * Automatically retries any registration or unlock status queued while offline.
+ */
+export async function flushPendingCloudSyncs(): Promise<void> {
+  if (typeof window === 'undefined' || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    return;
+  }
+
+  try {
+    const rawUnlock = localStorage.getItem(PENDING_UNLOCK_SYNC_KEY);
+    if (rawUnlock) {
+      const unlock = JSON.parse(rawUnlock) as PendingUnlockSync;
+      if (unlock && unlock.phone && unlock.deviceId) {
+        await recordCustomerUnlockSuccess(
+          unlock.name,
+          unlock.phone,
+          unlock.deviceId,
+          unlock.enteredCode
+        );
+        return;
+      }
+    }
+
+    const rawReg = localStorage.getItem(PENDING_REG_SYNC_KEY);
+    if (rawReg) {
+      const reg = JSON.parse(rawReg) as PendingRegSync;
+      if (reg && reg.phone && reg.deviceId) {
+        await submitCustomerRegistrationToCloud(reg);
+      }
+    }
+  } catch {
+    // keep offline-safe
   }
 }
 
@@ -659,12 +741,134 @@ export interface ExtraCollectionAlert {
   detail: string;
   phone?: string;
   createdAtLabel: string;
+  createdAtMs: number;
+}
+
+export interface FeedbackRecord {
+  id: string;
+  name: string;
+  phone: string;
+  message: string;
+  status: 'new' | 'reviewed' | 'archived';
+  createdAtLabel: string;
+  createdAtMs: number;
+}
+
+export async function submitCustomerFeedbackToCloud(params: {
+  name: string;
+  phone?: string;
+  message: string;
+}): Promise<string> {
+  const safeName = params.name.trim().slice(0, 100) || 'کسٹمر';
+  const safePhone = (params.phone || '').trim().slice(0, 25);
+  const safeMessage = params.message.trim().slice(0, 1000);
+  if (!safeMessage) {
+    throw new Error('براہ کرم اپنا سوال یا مسئلہ تحریر کریں۔');
+  }
+
+  const feedbackId = `fb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const path = `feedback/${feedbackId}`;
+  const payload: Record<string, unknown> = {
+    id: feedbackId,
+    name: safeName,
+    message: safeMessage,
+    status: 'new',
+    createdAt: serverTimestamp(),
+  };
+  if (safePhone.length > 0) {
+    payload.phone = safePhone;
+  }
+
+  try {
+    await setDoc(doc(db, 'feedback', feedbackId), payload);
+    return feedbackId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+    return feedbackId;
+  }
+}
+
+export interface FeedbackSnapshotEvents {
+  added: FeedbackRecord[];
+  isInitial: boolean;
+}
+
+export function subscribeAllFeedback(
+  onData: (items: FeedbackRecord[], events: FeedbackSnapshotEvents) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = 'feedback';
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(100));
+  let isInitialSnapshot = true;
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const mapDoc = (id: string, data: Record<string, unknown>): FeedbackRecord => {
+        const ts = formatTs(data.createdAt);
+        const statusRaw = String(data.status || 'new');
+        const status: FeedbackRecord['status'] =
+          statusRaw === 'reviewed' || statusRaw === 'archived' ? statusRaw : 'new';
+        return {
+          id,
+          name: String(data.name || 'کسٹمر'),
+          phone: data.phone ? String(data.phone) : '',
+          message: String(data.message || ''),
+          status,
+          createdAtLabel: ts.label,
+          createdAtMs: ts.ms,
+        };
+      };
+
+      const items = snapshot.docs.map((d) => mapDoc(d.id, d.data() as Record<string, unknown>));
+      const added: FeedbackRecord[] = [];
+      if (!isInitialSnapshot) {
+        snapshot.docChanges().forEach((change) => {
+          if (change.type === 'added') {
+            added.push(mapDoc(change.doc.id, change.doc.data() as Record<string, unknown>));
+          }
+        });
+      }
+
+      const events: FeedbackSnapshotEvents = { added, isInitial: isInitialSnapshot };
+      isInitialSnapshot = false;
+      onData(items, events);
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, path);
+      } catch (wrapped) {
+        if (onError) onError(wrapped as Error);
+      }
+    }
+  );
+}
+
+export async function adminMarkFeedbackStatus(
+  feedbackId: string,
+  status: FeedbackRecord['status']
+): Promise<void> {
+  const path = `feedback/${feedbackId}`;
+  try {
+    await updateDoc(doc(db, 'feedback', feedbackId), { status });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminDeleteFeedback(feedbackId: string): Promise<void> {
+  const path = `feedback/${feedbackId}`;
+  try {
+    await deleteDoc(doc(db, 'feedback', feedbackId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
 }
 
 export function subscribeAdminExtraAlerts(
   onAlert: (alert: ExtraCollectionAlert) => void
 ): Unsubscribe {
-  const watched: Array<'orders' | 'donations' | 'feedback'> = ['orders', 'donations', 'feedback'];
+  const watched: Array<'orders' | 'donations'> = ['orders', 'donations'];
   const unsubs = watched.map((colName) => {
     let isInitial = true;
     const q = query(collection(db, colName), orderBy('createdAt', 'desc'), limit(25));
@@ -683,7 +887,6 @@ export function subscribeAdminExtraAlerts(
             const titleMap: Record<typeof colName, string> = {
               orders: `نیا آرڈر: ${name}`,
               donations: `نئی فیس / ادائیگی: ${name}`,
-              feedback: `نیا پیغام / فیڈبیک: ${name}`,
             };
             onAlert({
               id: `${colName}_${change.doc.id}`,
@@ -692,6 +895,7 @@ export function subscribeAdminExtraAlerts(
               detail: `${phone ? phone : ''}${amount}${msg ? ` • ${msg}` : ''}`.trim() || 'نیا ریکارڈ موصول ہوا',
               phone,
               createdAtLabel: ts.label,
+              createdAtMs: ts.ms,
             });
           });
         }
@@ -707,4 +911,5 @@ export function subscribeAdminExtraAlerts(
     unsubs.forEach((u) => u());
   };
 }
+
 

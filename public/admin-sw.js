@@ -1,4 +1,4 @@
-const ADMIN_CACHE_NAME = 'abuhamad-admin-pwa-v3';
+const ADMIN_CACHE_NAME = 'abuhamad-admin-pwa-v4';
 const ADMIN_PRECACHE_URLS = [
   './admin.html',
   './admin-manifest.webmanifest',

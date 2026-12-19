@@ -30,23 +30,29 @@ import {
   Zap,
   Clipboard,
   UserCheck,
+  MessageSquareText,
 } from 'lucide-react';
 import { auth, getFirebaseProjectId } from '../firebase';
 import {
   ADMIN_EMAIL,
+  adminDeleteFeedback,
   adminDeleteRegistration,
+  adminMarkFeedbackStatus,
   adminSaveCustomerRegistration,
   adminSetBlacklistKey,
   adminToggleUserAccess,
   CloudBlacklistRecord,
   consumeAdminRedirectSignIn,
   ExtraCollectionAlert,
+  FeedbackRecord,
+  FeedbackSnapshotEvents,
   isAuthorizedAdminUser,
   RegistrationSnapshotEvents,
   signInAdminWithGoogle,
   signInAdminWithGoogleRedirect,
   signOutAdmin,
   subscribeAdminExtraAlerts,
+  subscribeAllFeedback,
   subscribeAllRegistrations,
   subscribeCloudBlacklist,
   UNAUTHORIZED_DOMAIN_PREFIX,
@@ -64,7 +70,7 @@ type AdminKpiView = 'all' | 'pending' | 'verified' | 'suspicious' | 'blacklist' 
 
 interface AdminAlertItem {
   id: string;
-  kind: 'new_registration' | 'suspicious' | 'extra';
+  kind: 'new_registration' | 'suspicious' | 'feedback' | 'extra';
   title: string;
   body: string;
   phone?: string;
@@ -74,6 +80,9 @@ interface AdminAlertItem {
   createdAtLabel: string;
   read: boolean;
 }
+
+const ADMIN_ALERTS_STORAGE_KEY = 'admin_live_alerts_v1';
+const ADMIN_LAST_SEEN_MS_KEY = 'admin_last_seen_alert_ms_v1';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -127,26 +136,44 @@ async function triggerSystemNotification(
   if (typeof window === 'undefined' || !('Notification' in window)) return;
   if (Notification.permission !== 'granted') return;
 
+  const options: NotificationOptions & { vibrate?: number[]; renotify?: boolean } = {
+    body,
+    icon: './pwa-192x192.png',
+    badge: './pwa-192x192.png',
+    tag,
+    requireInteraction: true,
+    renotify: true,
+    vibrate: [200, 100, 200],
+  };
+
   try {
     if ('serviceWorker' in navigator) {
       const reg = await navigator.serviceWorker.ready;
       if (reg && typeof reg.showNotification === 'function') {
-        await reg.showNotification(title, {
-          body,
-          icon: './pwa-192x192.png',
-          badge: './pwa-192x192.png',
-          tag,
-        });
+        await reg.showNotification(title, options);
         return;
       }
     }
-    new Notification(title, {
-      body,
-      icon: './pwa-192x192.png',
-      tag,
-    });
+    new Notification(title, options);
   } catch {
     // Fallback if browser denies constructor inside standalone/worker context
+  }
+}
+
+function updateAppBadge(count: number): void {
+  if (typeof navigator === 'undefined') return;
+  const nav = navigator as unknown as {
+    setAppBadge?: (n?: number) => Promise<void>;
+    clearAppBadge?: () => Promise<void>;
+  };
+  try {
+    if (count > 0 && nav.setAppBadge) {
+      void nav.setAppBadge(count).catch(() => undefined);
+    } else if (nav.clearAppBadge) {
+      void nav.clearAppBadge().catch(() => undefined);
+    }
+  } catch {
+    // ignore unsupported badge API
   }
 }
 
@@ -162,18 +189,28 @@ export default function AdminDashboardApp() {
 
   // Compact overlay panels triggered from header controls
   const [showInbox, setShowInbox] = useState(false);
+  const [inboxTab, setInboxTab] = useState<'alerts' | 'feedback'>('alerts');
   const [showIosInstallGuide, setShowIosInstallGuide] = useState(false);
 
   // Firestore data
   const [customers, setCustomers] = useState<RegisteredUser[]>([]);
+  const [feedbackItems, setFeedbackItems] = useState<FeedbackRecord[]>([]);
   const [cloudBlacklist, setCloudBlacklist] = useState<CloudBlacklistRecord[]>([]);
   const [newBlockKey, setNewBlockKey] = useState('');
   const [toast, setToast] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  // Real-time alert inbox + sound + Android/Browser Notification API
-  const [alerts, setAlerts] = useState<AdminAlertItem[]>([]);
+  // Real-time persistent alert inbox + sound + Android/Browser Notification API
+  const [alerts, setAlerts] = useState<AdminAlertItem[]>(() => {
+    try {
+      const raw = localStorage.getItem(ADMIN_ALERTS_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.slice(0, 60) : [];
+    } catch {
+      return [];
+    }
+  });
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
     try {
       return localStorage.getItem('admin_sound_enabled') !== 'false';
@@ -214,13 +251,27 @@ export default function AdminDashboardApp() {
   const pushLiveAlert = useCallback((item: AdminAlertItem, urgent = false) => {
     setAlerts((prev) => {
       const deduped = prev.filter((a) => a.id !== item.id);
-      return [item, ...deduped].slice(0, 50);
+      const next = [item, ...deduped].slice(0, 60);
+      try {
+        localStorage.setItem(ADMIN_ALERTS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota
+      }
+      return next;
     });
     if (soundEnabledRef.current) {
       playNotificationChime(urgent);
     }
     void triggerSystemNotification(item.title, item.body, item.id);
   }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ADMIN_ALERTS_STORAGE_KEY, JSON.stringify(alerts.slice(0, 60)));
+    } catch {
+      // ignore
+    }
+  }, [alerts]);
 
   useEffect(() => {
     const standaloneCheck =
@@ -262,52 +313,150 @@ export default function AdminDashboardApp() {
   useEffect(() => {
     if (!authReady || !isAuthorizedGoogle) {
       setCustomers([]);
+      setFeedbackItems([]);
       setCloudBlacklist([]);
       return;
     }
+
+    let lastSeenMs = 0;
+    try {
+      lastSeenMs = Number(localStorage.getItem(ADMIN_LAST_SEEN_MS_KEY) || '0') || 0;
+    } catch {
+      lastSeenMs = 0;
+    }
+
+    const markSeenNow = () => {
+      try {
+        localStorage.setItem(ADMIN_LAST_SEEN_MS_KEY, String(Date.now()));
+      } catch {
+        // ignore
+      }
+    };
 
     const unsubRegs = subscribeAllRegistrations(
       (list: RegisteredUser[], events: RegistrationSnapshotEvents) => {
         setCustomers(list);
 
-        if (!events.isInitial) {
-          events.added.forEach((reg) => {
-            const alertItem: AdminAlertItem = {
-              id: `reg_add_${reg.id || reg.phone}_${Date.now()}`,
-              kind: 'new_registration',
-              title: `نیا کسٹمر رجسٹرڈ: ${reg.name}`,
-              body: `موبائل: ${reg.phone} • ڈیوائس: ${reg.deviceId} • OTP: ${reg.couponCode}`,
-              phone: reg.phone,
-              deviceId: reg.deviceId,
-              couponCode: reg.couponCode,
-              targetView: reg.status === 'pending' ? 'pending' : 'all',
-              createdAtLabel: reg.registeredAt,
-              read: false,
-            };
-            pushLiveAlert(alertItem, false);
-            showToastMsg(`🔔 نیا کسٹمر: ${reg.name} (${reg.phone})`);
-          });
-
-          events.suspiciousEscalated.forEach((reg) => {
-            const alertItem: AdminAlertItem = {
-              id: `reg_susp_${reg.id || reg.phone}_${reg.attempts || 0}_${Date.now()}`,
-              kind: 'suspicious',
-              title: `⚠️ مشکوک سرگرمی: ${reg.name}`,
-              body: `${reg.attempts} غلط OTP کوششیں • موبائل: ${reg.phone} • ڈیوائس: ${reg.deviceId}`,
-              phone: reg.phone,
-              deviceId: reg.deviceId,
-              couponCode: reg.couponCode,
-              targetView: 'suspicious',
-              createdAtLabel: reg.registeredAt,
-              read: false,
-            };
-            pushLiveAlert(alertItem, true);
-            showToastMsg(`⚠️ مشکوک الرٹ: ${reg.name} (${reg.attempts} کوششیں)`);
-          });
+        if (events.isInitial) {
+          // Catch up missed new/suspicious registrations that arrived while admin app was closed
+          if (lastSeenMs > 0) {
+            const missed = list.filter((r) => (r.updatedAtMs || 0) > lastSeenMs);
+            if (missed.length > 0) {
+              missed.slice(0, 5).forEach((reg) => {
+                const isSusp = reg.status === 'suspicious' || (reg.attempts || 0) >= 3;
+                pushLiveAlert(
+                  {
+                    id: `missed_reg_${reg.id || reg.phone}_${reg.updatedAtMs || 0}`,
+                    kind: isSusp ? 'suspicious' : 'new_registration',
+                    title: isSusp
+                      ? `⚠️ مشکوک سرگرمی: ${reg.name}`
+                      : `نیا کسٹمر (آف لائن دوران): ${reg.name}`,
+                    body: `موبائل: ${reg.phone} • ڈیوائس: ${reg.deviceId} • OTP: ${reg.couponCode}`,
+                    phone: reg.phone,
+                    deviceId: reg.deviceId,
+                    couponCode: reg.couponCode,
+                    targetView: isSusp ? 'suspicious' : reg.status === 'pending' ? 'pending' : 'all',
+                    createdAtLabel: reg.registeredAt,
+                    read: false,
+                  },
+                  isSusp
+                );
+              });
+              showToastMsg(`🔔 ایپ بند رہنے کے دوران ${missed.length} نئے کسٹمر اپڈیٹس موصول ہوئیں!`);
+            }
+          }
+          markSeenNow();
+          return;
         }
+
+        events.added.forEach((reg) => {
+          const alertItem: AdminAlertItem = {
+            id: `reg_add_${reg.id || reg.phone}_${Date.now()}`,
+            kind: 'new_registration',
+            title: `نیا کسٹمر رجسٹرڈ: ${reg.name}`,
+            body: `موبائل: ${reg.phone} • ڈیوائس: ${reg.deviceId} • OTP: ${reg.couponCode}`,
+            phone: reg.phone,
+            deviceId: reg.deviceId,
+            couponCode: reg.couponCode,
+            targetView: reg.status === 'pending' ? 'pending' : 'all',
+            createdAtLabel: reg.registeredAt,
+            read: false,
+          };
+          pushLiveAlert(alertItem, false);
+          showToastMsg(`🔔 نیا کسٹمر: ${reg.name} (${reg.phone})`);
+        });
+
+        events.suspiciousEscalated.forEach((reg) => {
+          const alertItem: AdminAlertItem = {
+            id: `reg_susp_${reg.id || reg.phone}_${reg.attempts || 0}_${Date.now()}`,
+            kind: 'suspicious',
+            title: `⚠️ مشکوک سرگرمی: ${reg.name}`,
+            body: `${reg.attempts} غلط OTP کوششیں • موبائل: ${reg.phone} • ڈیوائس: ${reg.deviceId}`,
+            phone: reg.phone,
+            deviceId: reg.deviceId,
+            couponCode: reg.couponCode,
+            targetView: 'suspicious',
+            createdAtLabel: reg.registeredAt,
+            read: false,
+          };
+          pushLiveAlert(alertItem, true);
+          showToastMsg(`⚠️ مشکوک الرٹ: ${reg.name} (${reg.attempts} کوششیں)`);
+        });
+        markSeenNow();
       },
       (err) => {
         showToastMsg('⚠️ ڈیٹا لوڈ کرنے میں مسئلہ: ' + err.message);
+      }
+    );
+
+    const unsubFeedback = subscribeAllFeedback(
+      (items: FeedbackRecord[], events: FeedbackSnapshotEvents) => {
+        setFeedbackItems(items);
+
+        if (events.isInitial) {
+          const missedNew = items.filter(
+            (fb) => fb.status === 'new' && (lastSeenMs === 0 || fb.createdAtMs > lastSeenMs)
+          );
+          if (missedNew.length > 0) {
+            missedNew.slice(0, 5).forEach((fb) => {
+              pushLiveAlert(
+                {
+                  id: `fb_${fb.id}`,
+                  kind: 'feedback',
+                  title: `💬 کسٹمر سوال / مسئلہ: ${fb.name}`,
+                  body: `${fb.phone ? fb.phone + ' • ' : ''}${fb.message.slice(0, 120)}`,
+                  phone: fb.phone || undefined,
+                  targetView: 'all',
+                  createdAtLabel: fb.createdAtLabel,
+                  read: false,
+                },
+                true
+              );
+            });
+            showToastMsg(`💬 ${missedNew.length} نئے کسٹمر سوالات / مسائل موصول ہوئے ہیں!`);
+          }
+          return;
+        }
+
+        events.added.forEach((fb) => {
+          pushLiveAlert(
+            {
+              id: `fb_${fb.id}`,
+              kind: 'feedback',
+              title: `💬 نیا سوال / مسئلہ: ${fb.name}`,
+              body: `${fb.phone ? fb.phone + ' • ' : ''}${fb.message.slice(0, 120)}`,
+              phone: fb.phone || undefined,
+              targetView: 'all',
+              createdAtLabel: fb.createdAtLabel,
+              read: false,
+            },
+            true
+          );
+          showToastMsg(`💬 نیا پیغام: ${fb.name}`);
+        });
+      },
+      () => {
+        // ignore if empty/initial permission pending
       }
     );
 
@@ -337,6 +486,7 @@ export default function AdminDashboardApp() {
 
     return () => {
       unsubRegs();
+      unsubFeedback();
       unsubBlack();
       unsubExtra();
     };
@@ -644,6 +794,36 @@ export default function AdminDashboardApp() {
 
   const markAllAlertsRead = () => {
     setAlerts((prev) => prev.map((a) => ({ ...a, read: true })));
+    try {
+      localStorage.setItem(ADMIN_LAST_SEEN_MS_KEY, String(Date.now()));
+    } catch {
+      // ignore
+    }
+    updateAppBadge(0);
+  };
+
+  const handleMarkFeedbackReviewed = async (id: string) => {
+    setBusyId(`fb_${id}`);
+    try {
+      await adminMarkFeedbackStatus(id, 'reviewed');
+      showToastMsg('✅ پیغام پڑھا ہوا (Reviewed) نشان زد ہو گیا۔');
+    } catch (err) {
+      showToastMsg(err instanceof Error ? err.message : 'اپڈیٹ ناکام');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeleteFeedback = async (id: string) => {
+    setBusyId(`fb_del_${id}`);
+    try {
+      await adminDeleteFeedback(id);
+      showToastMsg('🗑️ کسٹمر پیغام حذف ہو گیا۔');
+    } catch (err) {
+      showToastMsg(err instanceof Error ? err.message : 'حذف ناکام');
+    } finally {
+      setBusyId(null);
+    }
   };
 
   // Live KPI Counts
@@ -658,7 +838,13 @@ export default function AdminDashboardApp() {
     (c) => (c.status === 'suspicious' || (c.attempts || 0) >= 3) && !isUserInBlacklist(c)
   ).length;
   const blacklistCount = cloudBlacklist.length;
+  const newFeedbackCount = feedbackItems.filter((f) => f.status === 'new').length;
   const unreadAlertsCount = alerts.filter((a) => !a.read).length;
+  const totalUnreadBadge = unreadAlertsCount + newFeedbackCount;
+
+  useEffect(() => {
+    updateAppBadge(totalUnreadBadge);
+  }, [totalUnreadBadge]);
 
   const filteredCustomers = customers.filter((c) => {
     const blocked = isUserInBlacklist(c);
@@ -693,44 +879,44 @@ export default function AdminDashboardApp() {
       dir="rtl"
     >
       <div className="max-w-3xl mx-auto space-y-4 pb-10">
-        {/* Top Bar */}
-        <header className="flex flex-wrap items-center justify-between gap-2 bg-black/65 border-2 border-[#ffd700]/60 rounded-2xl p-3.5 shadow-xl">
+        {/* Top Bar — All buttons cleanly centered on one single row inside border */}
+        <header className="bg-black/65 border-2 border-[#ffd700]/60 rounded-2xl p-3 shadow-xl space-y-2.5 overflow-hidden">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-[#ffd700] to-[#b8860b] text-black font-black flex items-center justify-center shrink-0 shadow">
-              <ShieldAlert className="w-6 h-6" />
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-[#ffd700] to-[#b8860b] text-black font-black flex items-center justify-center shrink-0 shadow">
+              <ShieldAlert className="w-5 h-5" />
             </div>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <h1 className="text-sm sm:text-base font-black text-[#ffd700] truncate">
                 ابوحماد گرافکس • ایڈمن کنٹرول ایپ
               </h1>
-              <p className="text-[11px] text-emerald-300 font-bold truncate">
+              <p className="text-[10.5px] text-emerald-300 font-bold truncate">
                 لائیو کسٹمر مانیٹرنگ، OTP و ریموٹ بلیک لسٹ
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+          <div className="w-full flex items-center justify-center gap-1 flex-nowrap pt-2 border-t border-white/10">
             <a
               href="./"
-              className="px-2.5 py-1.5 bg-white/10 hover:bg-white/20 border border-white/20 text-white font-black text-[11px] rounded-xl flex items-center gap-1"
+              className="flex-1 min-w-0 px-1.5 py-1.5 bg-white/10 hover:bg-white/20 border border-white/20 text-white font-black text-[10px] sm:text-[11px] rounded-xl flex items-center justify-center gap-1 whitespace-nowrap"
             >
-              <Home className="w-3.5 h-3.5 text-[#ffd700]" />
-              <span>مرکزی ایپ</span>
+              <Home className="w-3.5 h-3.5 text-[#ffd700] shrink-0" />
+              <span className="truncate">مرکزی ایپ</span>
             </a>
 
             {isStandalone ? (
-              <span className="px-2.5 py-1.5 bg-emerald-800/80 border border-emerald-400/50 text-emerald-100 font-black text-[11px] rounded-xl flex items-center gap-1">
-                <Check className="w-3.5 h-3.5" />
-                <span>ایپ انسٹال ہے</span>
+              <span className="flex-1 min-w-0 px-1.5 py-1.5 bg-emerald-800/80 border border-emerald-400/50 text-emerald-100 font-black text-[10px] sm:text-[11px] rounded-xl flex items-center justify-center gap-1 whitespace-nowrap">
+                <Check className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">انسٹال شدہ</span>
               </span>
             ) : (installPrompt || isIosDevice) && (
               <button
                 type="button"
                 onClick={handleInstallPwa}
-                className="px-2.5 py-1.5 bg-[#00ffcc] text-black font-black text-[11px] rounded-xl flex items-center gap-1 cursor-pointer shadow"
+                className="flex-1 min-w-0 px-1.5 py-1.5 bg-[#00ffcc] text-black font-black text-[10px] sm:text-[11px] rounded-xl flex items-center justify-center gap-1 cursor-pointer shadow whitespace-nowrap"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>انسٹال ایپ</span>
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">انسٹال ایپ</span>
               </button>
             )}
 
@@ -743,23 +929,23 @@ export default function AdminDashboardApp() {
                     setShowInbox(false);
                   }}
                   title="OTP کوپن جنریٹر"
-                  className={`p-2 rounded-xl border cursor-pointer transition ${
+                  className={`shrink-0 px-2.5 py-1.5 rounded-xl border cursor-pointer transition flex items-center justify-center ${
                     activeView === 'generator'
                       ? 'bg-[#ffd700] text-black border-white'
                       : 'bg-black/50 text-[#ffd700] border-[#ffd700]/40 hover:bg-white/10'
                   }`}
                 >
-                  <KeyRound className="w-4 h-4" />
+                  <KeyRound className="w-3.5 h-3.5" />
                 </button>
 
                 <button
                   type="button"
                   onClick={handleLogout}
                   title="ایڈمن لاگ آؤٹ"
-                  className="px-2.5 py-1.5 bg-rose-950/80 hover:bg-rose-900 border border-rose-500/50 text-rose-200 rounded-xl cursor-pointer flex items-center gap-1 text-[11px] font-black"
+                  className="flex-1 min-w-0 px-1.5 py-1.5 bg-rose-950/85 hover:bg-rose-900 border border-rose-500/60 text-rose-200 rounded-xl cursor-pointer flex items-center justify-center gap-1 text-[10px] sm:text-[11px] font-black whitespace-nowrap"
                 >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>لاگ آؤٹ</span>
+                  <LogOut className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">لاگ آؤٹ</span>
                 </button>
               </>
             )}
@@ -912,8 +1098,8 @@ export default function AdminDashboardApp() {
         ) : (
           /* LIVE ADMIN WORKSPACE */
           <div className="space-y-4">
-            {/* Live Monitoring & Screen Notification Control Panel */}
-            <div className="bg-black/55 border border-emerald-500/40 rounded-2xl p-3.5 space-y-3 shadow-lg">
+            {/* Live Monitoring & Screen Notification Control Panel — Clean Symmetrical Mobile Grid */}
+            <div className="bg-black/55 border border-emerald-500/40 rounded-2xl p-3 space-y-2.5 shadow-lg">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2">
                 <div>
                   <div className="text-xs font-black text-[#ffd700]">
@@ -930,16 +1116,16 @@ export default function AdminDashboardApp() {
                     </span>
                   </div>
                 </div>
-                <span className="text-[11px] font-black text-emerald-200">
+                <span className="text-[10.5px] font-black text-emerald-200 bg-emerald-950/70 border border-emerald-500/35 px-2 py-0.5 rounded-lg">
                   لائیو مانیٹرنگ فعال ہے
                 </span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
                   onClick={handleRequestNotifications}
-                  className={`px-3 py-1.5 rounded-xl font-black text-[11px] flex items-center gap-1.5 cursor-pointer border ${
+                  className={`col-span-2 py-2 px-3 rounded-xl font-black text-[11px] flex items-center justify-center gap-1.5 cursor-pointer border ${
                     notifPermission === 'granted'
                       ? 'bg-emerald-700 border-emerald-400 text-white'
                       : 'bg-[#ffd700] border-white text-black animate-pulse'
@@ -947,67 +1133,105 @@ export default function AdminDashboardApp() {
                 >
                   {notifPermission === 'granted' ? <Check className="w-3.5 h-3.5" /> : <BellRing className="w-3.5 h-3.5" />}
                   <span>
-                    {notifPermission === 'granted' ? 'اسکرین نوٹیفکیشن فعال ہے' : 'اسکرین نوٹیفکیشن آن کریں'}
+                    {notifPermission === 'granted' ? 'اسکرین نوٹیفکیشن فعال ہے ✓' : 'اسکرین نوٹیفکیشن آن کریں'}
                   </span>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleToggleSound}
-                  className={`px-3 py-1.5 rounded-xl font-black text-[11px] flex items-center gap-1.5 cursor-pointer border ${
+                  className={`py-2 px-2 rounded-xl font-black text-[11px] flex items-center justify-center gap-1.5 cursor-pointer border ${
                     soundEnabled
                       ? 'bg-emerald-950 border-[#00ffcc]/50 text-[#00ffcc]'
                       : 'bg-black/50 border-white/20 text-gray-300'
                   }`}
                 >
-                  {soundEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-                  <span>{soundEnabled ? 'آواز: آن' : 'آواز: بند'}</span>
+                  {soundEnabled ? <Volume2 className="w-3.5 h-3.5 shrink-0" /> : <VolumeX className="w-3.5 h-3.5 shrink-0" />}
+                  <span className="truncate">{soundEnabled ? 'آواز: آن' : 'آواز: بند'}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleTestLiveAlert}
-                  className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white font-black text-[11px] flex items-center gap-1.5 cursor-pointer"
+                  className="py-2 px-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white font-black text-[11px] flex items-center justify-center gap-1.5 cursor-pointer"
                 >
-                  <Zap className="w-3.5 h-3.5 text-[#ffd700]" />
-                  <span>ٹیسٹ الرٹ</span>
+                  <Zap className="w-3.5 h-3.5 text-[#ffd700] shrink-0" />
+                  <span className="truncate">ٹیسٹ الرٹ</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleToggleWakeLock}
-                  className={`px-3 py-1.5 rounded-xl font-black text-[11px] flex items-center gap-1.5 cursor-pointer border ${
+                  className={`py-2 px-2 rounded-xl font-black text-[11px] flex items-center justify-center gap-1.5 cursor-pointer border ${
                     wakeLockActive
                       ? 'bg-amber-600 border-amber-300 text-white'
                       : 'bg-white/10 border-white/20 text-amber-200 hover:bg-white/20'
                   }`}
                 >
-                  <Sun className="w-3.5 h-3.5" />
-                  <span>{wakeLockActive ? 'اسکرین آن ہے ✓' : 'اسکرین آن رکھیں'}</span>
+                  <Sun className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{wakeLockActive ? 'اسکرین آن ہے ✓' : 'اسکرین آن رکھیں'}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => {
-                    setShowInbox((v) => !v);
-                    if (!showInbox) markAllAlertsRead();
+                    const nextOpen = !showInbox;
+                    setShowInbox(nextOpen);
+                    if (nextOpen) {
+                      setInboxTab(newFeedbackCount > 0 ? 'feedback' : 'alerts');
+                      markAllAlertsRead();
+                    }
                   }}
-                  className={`relative px-3 py-1.5 rounded-xl font-black text-[11px] flex items-center gap-1.5 cursor-pointer border ${
+                  className={`relative py-2 px-2 rounded-xl font-black text-[11px] flex items-center justify-center gap-1.5 cursor-pointer border ${
                     showInbox
                       ? 'bg-amber-500 text-black border-amber-300'
                       : 'bg-black/60 text-[#ffd700] border-[#ffd700]/45 hover:bg-white/10'
                   }`}
                 >
-                  <Bell className="w-3.5 h-3.5" />
-                  <span>ان باکس</span>
-                  {unreadAlertsCount > 0 && (
+                  <Bell className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">ان باکس / پیغامات</span>
+                  {totalUnreadBadge > 0 && (
                     <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] font-mono">
-                      {unreadAlertsCount}
+                      {totalUnreadBadge}
                     </span>
                   )}
                 </button>
               </div>
+
+              <div className="text-[10px] text-emerald-100/85 bg-black/40 border border-white/10 rounded-xl p-2 leading-relaxed text-center">
+                ایپ کھلی یا بیک گراؤنڈ میں ہونے پر ہر نیا رجسٹریشن، غلط کوڈ اور کسٹمر سوال فوراً آواز اور اسکرین نوٹیفکیشن سے ملتا ہے۔ مکمل بند (Force Close) ہونے پر دوبارہ کھولتے ہی تمام رُکے ہوئے پیغامات فوراً ان باکس میں ظاہر ہو جاتے ہیں۔
+              </div>
             </div>
+
+            {/* LIVE ON-SCREEN ALERT BANNER FOR UNREAD INQUIRIES OR ALERTS */}
+            {(newFeedbackCount > 0 || unreadAlertsCount > 0) && !showInbox && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowInbox(true);
+                  setInboxTab(newFeedbackCount > 0 ? 'feedback' : 'alerts');
+                  markAllAlertsRead();
+                }}
+                className="w-full p-3 rounded-2xl bg-gradient-to-r from-amber-600/90 via-rose-700/90 to-amber-600/90 border-2 border-[#ffd700] text-white shadow-xl flex items-center justify-between gap-2 cursor-pointer text-right animate-pulse"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <BellRing className="w-5 h-5 text-[#ffd700] shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-black text-[#ffd700] truncate">
+                      {newFeedbackCount > 0
+                        ? `💬 ${newFeedbackCount} نیا کسٹمر سوال / مسئلہ آیا ہے!`
+                        : `🔔 ${unreadAlertsCount} نیا لائیو الرٹ موصول ہوا ہے!`}
+                    </div>
+                    <div className="text-[10.5px] text-white/95 truncate">
+                      دیکھنے اور جواب دینے کے لیے یہاں کلک کریں
+                    </div>
+                  </div>
+                </div>
+                <span className="px-2.5 py-1 bg-black/60 text-[#ffd700] font-black text-[10px] rounded-xl shrink-0">
+                  کھولیں ▾
+                </span>
+              </button>
+            )}
 
             {/* 6 Clickable KPI Count Cards in Symmetrical 2-Column Mobile Grid (Direct Filtering — Zero Duplicate Bottom Tabs) */}
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
@@ -1108,93 +1332,222 @@ export default function AdminDashboardApp() {
               </button>
             </div>
 
-            {/* IN-APP LIVE ALERT INBOX */}
+            {/* IN-APP LIVE ALERT & CUSTOMER INQUIRIES INBOX */}
             {showInbox && (
-              <div className="bg-black/75 border-2 border-[#ffd700]/70 rounded-2xl p-4 space-y-3 shadow-2xl">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2">
-                  <div className="flex items-center gap-2 text-sm font-black text-[#ffd700]">
-                    <BellRing className="w-4 h-4" />
-                    <span>لائیو الرٹس ان باکس ({alerts.length})</span>
-                  </div>
+              <div className="bg-black/80 border-2 border-[#ffd700]/70 rounded-2xl p-3.5 space-y-3 shadow-2xl">
+                <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => {
-                        playNotificationChime(false);
-                        if (notifPermission === 'granted') {
-                          void triggerSystemNotification(
-                            'ٹیسٹ الرٹ - AbuHamad Admin',
-                            'لائیو الرٹ اور گھنٹی سسٹم درست کام کر رہا ہے!',
-                            'admin-test-chime'
-                          );
-                        }
-                      }}
-                      className="px-2.5 py-1 bg-emerald-800 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                      onClick={() => setInboxTab('alerts')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black cursor-pointer flex items-center gap-1 ${
+                        inboxTab === 'alerts'
+                          ? 'bg-[#ffd700] text-black'
+                          : 'bg-white/10 text-gray-200 hover:bg-white/20'
+                      }`}
                     >
-                      ٹیسٹ گھنٹی
+                      <BellRing className="w-3.5 h-3.5" />
+                      <span>الرٹس ({alerts.length})</span>
                     </button>
-                    {alerts.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setAlerts([])}
-                        className="px-2.5 py-1 bg-rose-900 hover:bg-rose-800 text-rose-100 rounded-lg text-[11px] font-bold cursor-pointer"
-                      >
-                        سب صاف کریں
-                      </button>
-                    )}
                     <button
                       type="button"
-                      onClick={() => setShowInbox(false)}
-                      className="p-1 text-gray-400 hover:text-white cursor-pointer"
+                      onClick={() => setInboxTab('feedback')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-black cursor-pointer flex items-center gap-1 ${
+                        inboxTab === 'feedback'
+                          ? 'bg-[#00ffcc] text-black'
+                          : 'bg-white/10 text-gray-200 hover:bg-white/20'
+                      }`}
                     >
-                      <X className="w-4 h-4" />
+                      <MessageSquareText className="w-3.5 h-3.5" />
+                      <span>سوالات / مسائل ({feedbackItems.length})</span>
+                      {newFeedbackCount > 0 && (
+                        <span className="px-1.5 rounded-full bg-rose-600 text-white text-[9px] font-mono">
+                          {newFeedbackCount}
+                        </span>
+                      )}
                     </button>
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowInbox(false)}
+                    className="p-1 text-gray-400 hover:text-white cursor-pointer"
+                    aria-label="ان باکس بند کریں"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
 
-                {alerts.length === 0 ? (
-                  <div className="text-center py-6 text-xs text-gray-400 font-bold">
-                    ابھی تک کوئی نیا لائیو الرٹ موصول نہیں ہوا۔ جیسے ہی کوئی نیا کسٹمر یا مشکوک OTP سرگرمی آئے گی، یہاں فوری الرٹ اور گھنٹی بجے گی۔
+                {inboxTab === 'alerts' ? (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleTestLiveAlert}
+                        className="px-2.5 py-1 bg-emerald-800 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                      >
+                        ٹیسٹ گھنٹی
+                      </button>
+                      {alerts.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAlerts([]);
+                            try {
+                              localStorage.removeItem(ADMIN_ALERTS_STORAGE_KEY);
+                            } catch {
+                              // ignore
+                            }
+                          }}
+                          className="px-2.5 py-1 bg-rose-900 hover:bg-rose-800 text-rose-100 rounded-lg text-[11px] font-bold cursor-pointer"
+                        >
+                          سب صاف کریں
+                        </button>
+                      )}
+                    </div>
+
+                    {alerts.length === 0 ? (
+                      <div className="text-center py-6 text-xs text-gray-400 font-bold">
+                        ابھی تک کوئی نیا لائیو الرٹ موصول نہیں ہوا۔ جیسے ہی کوئی نیا کسٹمر، غلط کوڈ یا سوال آئے گا، یہاں فوری الرٹ اور گھنٹی بجے گی۔
+                      </div>
+                    ) : (
+                      <div className="max-h-64 overflow-y-auto space-y-2">
+                        {alerts.map((al) => (
+                          <div
+                            key={al.id}
+                            className={`p-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                              al.kind === 'suspicious'
+                                ? 'bg-amber-950/50 border-amber-500/60'
+                                : al.kind === 'feedback'
+                                ? 'bg-sky-950/50 border-sky-400/60'
+                                : 'bg-emerald-950/45 border-[#00ffcc]/40'
+                            }`}
+                          >
+                            <div className="space-y-0.5 min-w-0">
+                              <div className="font-black text-[#ffd700]">{al.title}</div>
+                              <div className="text-[11px] text-gray-200">{al.body}</div>
+                              <div className="text-[10px] text-gray-400">{al.createdAtLabel}</div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {al.kind === 'feedback' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setInboxTab('feedback')}
+                                  className="px-2.5 py-1 bg-sky-600 hover:bg-sky-500 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                                >
+                                  سوال دیکھیں
+                                </button>
+                              ) : (
+                                <>
+                                  {al.phone && al.couponCode && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSendWhatsAppOtp(al.phone!, al.couponCode!)}
+                                      className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                                    >
+                                      واٹس ایپ کوڈ
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setActiveView(al.targetView);
+                                      setShowInbox(false);
+                                    }}
+                                    className="px-2.5 py-1 bg-white/15 hover:bg-white/25 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                                  >
+                                    فہرست دیکھیں
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 ) : (
-                  <div className="max-h-64 overflow-y-auto space-y-2">
-                    {alerts.map((al) => (
-                      <div
-                        key={al.id}
-                        className={`p-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
-                          al.kind === 'suspicious'
-                            ? 'bg-amber-950/50 border-amber-500/60'
-                            : 'bg-emerald-950/45 border-[#00ffcc]/40'
-                        }`}
-                      >
-                        <div className="space-y-0.5 min-w-0">
-                          <div className="font-black text-[#ffd700]">{al.title}</div>
-                          <div className="text-[11px] text-gray-200">{al.body}</div>
-                          <div className="text-[10px] text-gray-400">{al.createdAtLabel}</div>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {al.phone && al.couponCode && (
-                            <button
-                              type="button"
-                              onClick={() => handleSendWhatsAppOtp(al.phone!, al.couponCode!)}
-                              className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-bold cursor-pointer"
-                            >
-                              واٹس ایپ کوڈ
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveView(al.targetView);
-                              setShowInbox(false);
-                            }}
-                            className="px-2.5 py-1 bg-white/15 hover:bg-white/25 text-white rounded-lg text-[11px] font-bold cursor-pointer"
-                          >
-                            فہرست دیکھیں
-                          </button>
-                        </div>
+                  <div className="space-y-2 max-h-72 overflow-y-auto">
+                    {feedbackItems.length === 0 ? (
+                      <div className="text-center py-6 text-xs text-gray-400 font-bold">
+                        ابھی تک کسی کسٹمر نے کوئی سوال یا مسئلہ نہیں بھیجا۔
                       </div>
-                    ))}
+                    ) : (
+                      feedbackItems.map((fb) => (
+                        <div
+                          key={fb.id}
+                          className={`p-3 rounded-xl border text-xs space-y-2 ${
+                            fb.status === 'new'
+                              ? 'bg-sky-950/60 border-[#00ffcc]'
+                              : 'bg-black/50 border-white/15'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-black text-[#ffd700]">{fb.name}</span>
+                              {fb.status === 'new' ? (
+                                <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-black">
+                                  نیا
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-800 text-emerald-100 text-[9px] font-bold">
+                                  پڑھا گیا
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[10px] text-gray-400">{fb.createdAtLabel}</span>
+                          </div>
+
+                          <div className="text-gray-100 leading-relaxed bg-black/40 p-2 rounded-lg border border-white/10">
+                            {fb.message}
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="font-mono text-[11px] text-[#00ffcc]" dir="ltr">
+                              {fb.phone || 'نمبر درج نہیں'}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              {fb.phone && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const target = formatWhatsAppPhone(fb.phone);
+                                    const reply = `السلام علیکم ${fb.name}! آپ کے پیغام "${fb.message.slice(0, 60)}" کے بارے میں ابوحماد ایڈمن کی طرف سے رابطہ ہے۔`;
+                                    const url = target
+                                      ? `https://api.whatsapp.com/send?phone=${target}&text=${encodeURIComponent(reply)}`
+                                      : `https://api.whatsapp.com/send?text=${encodeURIComponent(reply)}`;
+                                    openExternalUrl(url);
+                                  }}
+                                  className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[10.5px] font-black flex items-center gap-1 cursor-pointer"
+                                >
+                                  <MessageCircle className="w-3 h-3 fill-current" />
+                                  <span>جواب دیں</span>
+                                </button>
+                              )}
+                              {fb.status === 'new' && (
+                                <button
+                                  type="button"
+                                  disabled={busyId === `fb_${fb.id}`}
+                                  onClick={() => handleMarkFeedbackReviewed(fb.id)}
+                                  className="px-2.5 py-1 bg-sky-700 hover:bg-sky-600 text-white rounded-lg text-[10.5px] font-black cursor-pointer"
+                                >
+                                  پڑھا گیا ✓
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={busyId === `fb_del_${fb.id}`}
+                                onClick={() => handleDeleteFeedback(fb.id)}
+                                className="p-1 bg-rose-950 hover:bg-rose-900 text-rose-200 rounded-lg cursor-pointer"
+                                title="پیغام حذف کریں"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ))
+                    )}
                   </div>
                 )}
               </div>
