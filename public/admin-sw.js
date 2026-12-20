@@ -1,4 +1,4 @@
-const ADMIN_CACHE_NAME = 'abuhamad-admin-pwa-v6';
+const ADMIN_CACHE_NAME = 'abuhamad-admin-pwa-v7';
 const ADMIN_PRECACHE_URLS = [
   './admin.html',
   './admin-manifest.webmanifest?v=5',
@@ -7,6 +7,14 @@ const ADMIN_PRECACHE_URLS = [
   './admin-pwa-512x512.png?v=5',
   './admin-pwa-maskable-512x512.png?v=5',
 ];
+
+function isRealAdminHtml(text) {
+  return (
+    typeof text === 'string' &&
+    text.includes('AbuHamad Admin Control') &&
+    !text.includes('Please wait while your application starts')
+  );
+}
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -55,8 +63,21 @@ self.addEventListener('fetch', (event) => {
       fetch(request)
         .then((res) => {
           if (res && res.ok) {
-            const copy = res.clone();
-            caches.open(ADMIN_CACHE_NAME).then((c) => c.put(request, copy)).catch(() => undefined);
+            if (url.pathname.endsWith('/firebase-applet-config.json')) {
+              const copy = res.clone();
+              caches.open(ADMIN_CACHE_NAME).then((c) => c.put(request, copy)).catch(() => undefined);
+            } else {
+              const textCopy = res.clone();
+              const cacheCopy = res.clone();
+              textCopy
+                .text()
+                .then((html) => {
+                  if (isRealAdminHtml(html)) {
+                    caches.open(ADMIN_CACHE_NAME).then((c) => c.put(request, cacheCopy)).catch(() => undefined);
+                  }
+                })
+                .catch(() => undefined);
+            }
           }
           return res;
         })
