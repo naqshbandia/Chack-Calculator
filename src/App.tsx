@@ -19,6 +19,7 @@ import {
   DEFAULT_SHOP_PROFILE,
   computeSectionSubtotal,
 } from './utils/calculator';
+import { loadLifetimeBills, persistBillLifetime } from './utils/billsStorage';
 import {
   checkRemoteDeviceBlocked,
   flushPendingCloudSyncs,
@@ -64,6 +65,7 @@ export default function App() {
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
   const [isNewCalcConfirmOpen, setIsNewCalcConfirmOpen] = useState(false);
   const [currentPrintBill, setCurrentPrintBill] = useState<SavedBill | null>(null);
+  const [editingBillId, setEditingBillId] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState('');
 
   // Network status & Pull-to-Refresh state
@@ -203,6 +205,12 @@ export default function App() {
       if (savedBillsJson) {
         setSavedBills(JSON.parse(savedBillsJson));
       }
+      // Load and merge lifetime IndexedDB bill vault (handles thousands of bills safely)
+      void loadLifetimeBills().then((merged) => {
+        if (merged.length > 0) {
+          setSavedBills(merged);
+        }
+      });
 
       const counter = localStorage.getItem('billCounter');
       if (counter) {
@@ -424,6 +432,7 @@ export default function App() {
     setHundredRateUpper('');
     setFotwariRateLower('');
     setHundredRateLower('');
+    setEditingBillId(null);
     setIsNewCalcConfirmOpen(false);
 
     // Advance bill number
@@ -539,27 +548,117 @@ export default function App() {
 
   const handleSaveBill = () => {
     const newBill = getActiveBillData();
+
+    if (editingBillId) {
+      const existing = savedBills.find((b) => b.id === editingBillId);
+      if (existing) {
+        const updatedBill: SavedBill = {
+          ...newBill,
+          id: existing.id,
+          billNo: existing.billNo,
+          createdAt: existing.createdAt,
+          updatedAt: Date.now(),
+          isSent: existing.isSent,
+          sentAt: existing.sentAt,
+          pdfSaved: false,
+        };
+        const updated = savedBills.map((b) => (b.id === existing.id ? updatedBill : b));
+        setSavedBills(updated);
+        void persistBillLifetime(updatedBill, updated);
+        setEditingBillId(null);
+        setCurrentPrintBill(updatedBill);
+        setIsPrintModalOpen(true);
+        setToastMessage(`✅ بل #${updatedBill.billNo} اپڈیٹ کر کے محفوظ کر لیا گیا۔`);
+        setTimeout(() => setToastMessage(''), 4000);
+        return;
+      }
+      setEditingBillId(null);
+    }
+
     const updated = [newBill, ...savedBills];
     setSavedBills(updated);
-    safeStorageSet('savedBills', JSON.stringify(updated));
+    void persistBillLifetime(newBill, updated);
 
     const nextCounter = billCounter + 1;
     setBillCounter(nextCounter);
     safeStorageSet('billCounter', String(nextCounter));
 
-    setToastMessage(`✅ بل نمبر #${newBill.billNo} محفوظ کر لیا گیا۔ نیا بل نمبر #${String(nextCounter).padStart(6, '0')} شروع ہے۔`);
+    // Open A4 PDF immediately so the user can save it to phone memory or share on WhatsApp
+    setCurrentPrintBill(newBill);
+    setIsPrintModalOpen(true);
+
+    setToastMessage(`✅ بل #${newBill.billNo} محفوظ ہو گیا — اب PDF محفوظ یا شیئر کریں۔`);
+    setTimeout(() => setToastMessage(''), 4500);
+  };
+
+  const handleEditSavedBill = (bill: SavedBill) => {
+    const tabIdx = Math.max(
+      0,
+      CHAK_CONFIGS.findIndex((c) => c.urduName === bill.chakName)
+    );
+    const config = CHAK_CONFIGS[tabIdx] || CHAK_CONFIGS[0];
+    const nextQuantities: Record<number, string> = {};
+    config.data.forEach(([size], idx) => {
+      const matched = bill.items.find((item) => item.size === size);
+      if (matched && matched.qty > 0) {
+        nextQuantities[idx] = String(matched.qty);
+      }
+    });
+
+    setActiveTab(tabIdx);
+    setQuantities(nextQuantities);
+    setCustomerName(bill.customerName || '');
+    setCustomerPhone(bill.customerPhone || '');
+    setFotwariRateUpper(
+      bill.fotwariRateUpper ? String(bill.fotwariRateUpper) : ''
+    );
+    setHundredRateUpper(
+      bill.hundredRateUpper ? String(bill.hundredRateUpper) : ''
+    );
+    setFotwariRateLower(
+      bill.fotwariRateLower ? String(bill.fotwariRateLower) : ''
+    );
+    setHundredRateLower(
+      bill.hundredRateLower ? String(bill.hundredRateLower) : ''
+    );
+    setEditingBillId(bill.id);
+    setToastMessage(`✏️ بل #${bill.billNo} ترمیم کے لیے کیلکولیٹر میں کھل گیا ہے۔`);
     setTimeout(() => setToastMessage(''), 4000);
   };
 
-  const handleDeleteBill = (id: string) => {
-    const updated = savedBills.filter((b) => b.id !== id);
-    setSavedBills(updated);
-    safeStorageSet('savedBills', JSON.stringify(updated));
+  const handleMarkBillPdfSaved = (billId: string) => {
+    setSavedBills((prev) => {
+      const updated = prev.map((b) =>
+        b.id === billId ? { ...b, pdfSaved: true } : b
+      );
+      const changed = updated.find((b) => b.id === billId);
+      if (changed) void persistBillLifetime(changed, updated);
+      return updated;
+    });
   };
 
-  const handleClearAllBills = () => {
-    setSavedBills([]);
-    safeStorageSet('savedBills', '[]');
+  const handleMarkBillSent = (billId: string) => {
+    setSavedBills((prev) => {
+      const updated = prev.map((b) =>
+        b.id === billId ? { ...b, isSent: true, sentAt: Date.now() } : b
+      );
+      const changed = updated.find((b) => b.id === billId);
+      if (changed) void persistBillLifetime(changed, updated);
+      return updated;
+    });
+  };
+
+  const handleToggleBillSent = (billId: string) => {
+    setSavedBills((prev) => {
+      const updated = prev.map((b) =>
+        b.id === billId
+          ? { ...b, isSent: !b.isSent, sentAt: !b.isSent ? Date.now() : undefined }
+          : b
+      );
+      const changed = updated.find((b) => b.id === billId);
+      if (changed) void persistBillLifetime(changed, updated);
+      return updated;
+    });
   };
 
   const handleOpenCurrentPrint = () => {
@@ -743,6 +842,20 @@ export default function App() {
 
         {status === 'unlocked' && (
           <div className="space-y-2.5">
+            {editingBillId && (
+              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-sky-950/90 border border-sky-400 text-sky-100 text-xs font-bold shadow">
+                <span>
+                  ✏️ ترمیم موڈ: بل #{savedBills.find((b) => b.id === editingBillId)?.billNo || ''} — تبدیلی کر کے "بل محفوظ کریں" دبائیں
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setEditingBillId(null)}
+                  className="px-2 py-1 rounded-lg bg-sky-800 hover:bg-sky-700 text-[11px] font-black text-white shrink-0 cursor-pointer"
+                >
+                  منسوخ
+                </button>
+              </div>
+            )}
 
             {/* Customer Details & Header with Contractor's Shop Name */}
             <CustomerHeader
@@ -750,7 +863,11 @@ export default function App() {
               customerPhone={customerPhone}
               onCustomerNameChange={setCustomerName}
               onCustomerPhoneChange={setCustomerPhone}
-              billNo={String(billCounter).padStart(6, '0')}
+              billNo={
+                editingBillId
+                  ? savedBills.find((b) => b.id === editingBillId)?.billNo || String(billCounter).padStart(6, '0')
+                  : String(billCounter).padStart(6, '0')
+              }
               shopProfile={shopProfile}
               onOpenShopSettings={() => setIsShopSettingsModalOpen(true)}
             />
@@ -832,9 +949,9 @@ export default function App() {
         isOpen={isSavedBillsModalOpen}
         onClose={() => setIsSavedBillsModalOpen(false)}
         bills={savedBills}
-        onDeleteBill={handleDeleteBill}
-        onClearAll={handleClearAllBills}
         onSelectForPrint={handleSelectSavedForPrint}
+        onEditBill={handleEditSavedBill}
+        onToggleSent={handleToggleBillSent}
         currentShopProfile={shopProfile}
       />
 
@@ -843,6 +960,8 @@ export default function App() {
         onClose={() => setIsPrintModalOpen(false)}
         bill={currentPrintBill}
         shopProfile={shopProfile}
+        onPdfSaved={handleMarkBillPdfSaved}
+        onBillSent={handleMarkBillSent}
       />
 
       {/* In-App Reset Confirmation Modal - 100% Mobile & Standalone PWA Compatible */}

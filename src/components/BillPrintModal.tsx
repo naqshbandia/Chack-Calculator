@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Share2, FileText, Check, Download, MessageCircle, Image as ImageIcon } from 'lucide-react';
+import { X, Share2, FileText, Check, Download, MessageCircle } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { SavedBill, ShopProfile } from '../types';
 import {
@@ -19,6 +19,8 @@ interface Props {
   onClose: () => void;
   bill: SavedBill | null;
   shopProfile: ShopProfile;
+  onPdfSaved?: (billId: string) => void;
+  onBillSent?: (billId: string) => void;
 }
 
 const DESIGNER_WHATSAPP_URL =
@@ -956,115 +958,36 @@ function drawSingleLineWhatsAppFooterCanvas(): {
   };
 }
 
-/**
- * Composes a true A4 HD JPG (1654 x 2339 px ~200 DPI) directly from source canvases
- * with crisp white margins and zero double-JPEG degradation.
- */
-function buildHdA4JpgCanvas(
-  bodyCanvas: HTMLCanvasElement,
-  footerCanvas: HTMLCanvasElement,
-  bodyW: number,
-  bodyH: number,
-  footerW: number,
-  footerH: number
-): HTMLCanvasElement {
-  const pageW = 1654;
-  const pageH = 2339;
-  const marginX = 56;
-  const marginY = 56;
-  const usableW = pageW - marginX * 2;
-  const gapPx = 26;
-
-  const out = document.createElement('canvas');
-  out.width = pageW;
-  out.height = pageH;
-  const ctx = out.getContext('2d');
-  if (!ctx) return out;
-
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, pageW, pageH);
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-
-  const drawFooterW = usableW;
-  const drawFooterH = (footerH * drawFooterW) / Math.max(1, footerW);
-  const footerY = pageH - marginY - drawFooterH;
-  const maxBodyH = footerY - marginY - gapPx;
-
-  let drawBodyW = usableW;
-  let drawBodyH = (bodyH * drawBodyW) / Math.max(1, bodyW);
-  if (drawBodyH > maxBodyH) {
-    drawBodyH = maxBodyH;
-    drawBodyW = (bodyW * drawBodyH) / Math.max(1, bodyH);
-  }
-  const drawBodyX = (pageW - drawBodyW) / 2;
-
-  ctx.drawImage(bodyCanvas, drawBodyX, marginY, drawBodyW, drawBodyH);
-
-  const placedFooterY = Math.min(footerY, marginY + drawBodyH + gapPx);
-  ctx.drawImage(footerCanvas, marginX, placedFooterY, drawFooterW, drawFooterH);
-
-  return out;
-}
-
-function canvasToJpegBlob(canvas: HTMLCanvasElement, quality = 0.94): Promise<Blob> {
-  return new Promise((resolve, reject) => {
-    try {
-      canvas.toBlob(
-        (blob) => {
-          if (blob) {
-            resolve(blob);
-          } else {
-            // Fallback via dataURL conversion for older Android WebViews
-            try {
-              const dataUrl = canvas.toDataURL('image/jpeg', quality);
-              const base64 = dataUrl.split(',')[1] || '';
-              const binary = atob(base64);
-              const bytes = new Uint8Array(binary.length);
-              for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-              resolve(new Blob([bytes], { type: 'image/jpeg' }));
-            } catch (e) {
-              reject(e);
-            }
-          }
-        },
-        'image/jpeg',
-        quality
-      );
-    } catch (err) {
-      reject(err);
-    }
-  });
-}
-
-function makeAsciiBillFilename(billNo: string, customerName: string, ext: 'jpg' | 'pdf'): string {
+function makeAsciiPdfFilename(billNo: string, customerName: string): string {
   const cleanNo = (billNo || '000000').replace(/[^A-Za-z0-9_-]+/g, '') || '000000';
   const asciiName = (customerName || '')
     .replace(/[^A-Za-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '')
     .slice(0, 18);
   const base = asciiName ? `Bill_${cleanNo}_${asciiName}` : `Bill_${cleanNo}`;
-  return ext === 'jpg' ? `${base}_A4.jpg` : `${base}.pdf`;
+  return `${base}.pdf`;
 }
 
-export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopProfile }) => {
+export const BillPrintModal: React.FC<Props> = ({
+  isOpen,
+  onClose,
+  bill,
+  shopProfile,
+  onPdfSaved,
+  onBillSent,
+}) => {
   const [isGenerating, setIsGenerating] = useState(false);
   const [isReady, setIsReady] = useState(false);
-  const [jpgSavedSuccess, setJpgSavedSuccess] = useState(false);
   const [downloadSuccess, setDownloadSuccess] = useState(false);
   const [statusToast, setStatusToast] = useState('');
   const [generatedPdfUrl, setGeneratedPdfUrl] = useState<string | null>(null);
   const [generatedPdfFilename, setGeneratedPdfFilename] = useState<string>('');
-  const [generatedJpgUrl, setGeneratedJpgUrl] = useState<string | null>(null);
-  const [generatedJpgDataUrl, setGeneratedJpgDataUrl] = useState<string>('');
-  const [generatedJpgFilename, setGeneratedJpgFilename] = useState<string>('');
+  const [showAltWhatsApp, setShowAltWhatsApp] = useState(false);
+  const [altWhatsAppPhone, setAltWhatsAppPhone] = useState('');
 
   const activePdfUrlRef = useRef<string | null>(null);
-  const activeJpgUrlRef = useRef<string | null>(null);
-  const activeJpgDataUrlRef = useRef<string>('');
   const pdfInstanceRef = useRef<jsPDF | null>(null);
   const pdfFileRef = useRef<File | null>(null);
-  const jpgFileRef = useRef<File | null>(null);
   const buildKeyRef = useRef<string>('');
 
   const scheduleRevokeUrl = (urlToRevoke: string | null, delayMs = 15000) => {
@@ -1081,33 +1004,22 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
   useEffect(() => {
     return () => {
       scheduleRevokeUrl(activePdfUrlRef.current, 5000);
-      scheduleRevokeUrl(activeJpgUrlRef.current, 5000);
       activePdfUrlRef.current = null;
-      activeJpgUrlRef.current = null;
-      activeJpgDataUrlRef.current = '';
       pdfInstanceRef.current = null;
       pdfFileRef.current = null;
-      jpgFileRef.current = null;
     };
   }, []);
 
-  // Build both HD A4 JPG and A4 PDF assets immediately when modal opens so WhatsApp share stays synchronous!
+  // Pre-build A4 PDF immediately when modal opens so WhatsApp share stays synchronous!
   useEffect(() => {
     if (!isOpen || !bill) {
       if (activePdfUrlRef.current) scheduleRevokeUrl(activePdfUrlRef.current, 5000);
-      if (activeJpgUrlRef.current) scheduleRevokeUrl(activeJpgUrlRef.current, 5000);
       activePdfUrlRef.current = null;
-      activeJpgUrlRef.current = null;
-      activeJpgDataUrlRef.current = '';
       pdfInstanceRef.current = null;
       pdfFileRef.current = null;
-      jpgFileRef.current = null;
       buildKeyRef.current = '';
       setGeneratedPdfUrl(null);
       setGeneratedPdfFilename('');
-      setGeneratedJpgUrl(null);
-      setGeneratedJpgDataUrl('');
-      setGeneratedJpgFilename('');
       setIsReady(false);
       setStatusToast('');
       return;
@@ -1115,12 +1027,12 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
 
     const activeProfile = bill.shopProfile || shopProfile;
     const key = `${bill.id}_${bill.billNo}_${activeProfile.shopName}_${bill.grandTotal}`;
-    if (buildKeyRef.current === key && jpgFileRef.current && pdfFileRef.current) {
+    if (buildKeyRef.current === key && pdfFileRef.current) {
       return;
     }
 
     let cancelled = false;
-    const prepareAssets = async () => {
+    const preparePdf = async () => {
       try {
         setIsGenerating(true);
         if (document.fonts) {
@@ -1138,34 +1050,6 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
         const bodyInfo = drawA4ReceiptBodyToCanvas(bill, activeProfile);
         const footerInfo = drawSingleLineWhatsAppFooterCanvas();
 
-        // 1. Build HD A4 JPG (1654 x 2339 px)
-        const hdJpgCanvas = buildHdA4JpgCanvas(
-          bodyInfo.canvas,
-          footerInfo.canvas,
-          bodyInfo.width,
-          bodyInfo.height,
-          footerInfo.pxWidth,
-          footerInfo.pxHeight
-        );
-        const jpgBlob = await canvasToJpegBlob(hdJpgCanvas, 0.94);
-        if (cancelled) return;
-
-        const jpgFilename = makeAsciiBillFilename(bill.billNo, bill.customerName, 'jpg');
-        const jpgFile = new File([jpgBlob], jpgFilename, { type: 'image/jpeg' });
-        let jpgUrl = '';
-        let jpgDataUrl = '';
-        try {
-          jpgDataUrl = hdJpgCanvas.toDataURL('image/jpeg', 0.94);
-        } catch {
-          jpgDataUrl = '';
-        }
-        try {
-          jpgUrl = URL.createObjectURL(jpgBlob);
-        } catch {
-          jpgUrl = jpgDataUrl;
-        }
-
-        // 2. Build A4 PDF
         const pdf = new jsPDF({
           orientation: 'portrait',
           unit: 'mm',
@@ -1200,7 +1084,7 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
           pdf.link(marginX, placedFooterY, fW, fH, { url: DESIGNER_WHATSAPP_URL });
         }
 
-        const pdfFilename = makeAsciiBillFilename(bill.billNo, bill.customerName, 'pdf');
+        const pdfFilename = makeAsciiPdfFilename(bill.billNo, bill.customerName);
         const pdfBlob = pdf.output('blob');
         const pdfFile = new File([pdfBlob], pdfFilename, { type: 'application/pdf' });
         let pdfUrl = '';
@@ -1211,40 +1095,30 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
         }
 
         if (cancelled) {
-          scheduleRevokeUrl(jpgUrl, 1000);
           scheduleRevokeUrl(pdfUrl, 1000);
           return;
         }
 
-        if (activeJpgUrlRef.current && activeJpgUrlRef.current !== jpgUrl) {
-          scheduleRevokeUrl(activeJpgUrlRef.current, 15000);
-        }
         if (activePdfUrlRef.current && activePdfUrlRef.current !== pdfUrl) {
           scheduleRevokeUrl(activePdfUrlRef.current, 15000);
         }
 
-        activeJpgUrlRef.current = jpgUrl;
-        activeJpgDataUrlRef.current = jpgDataUrl;
         activePdfUrlRef.current = pdfUrl;
         pdfInstanceRef.current = pdf;
-        jpgFileRef.current = jpgFile;
         pdfFileRef.current = pdfFile;
         buildKeyRef.current = key;
 
-        setGeneratedJpgUrl(jpgUrl);
-        setGeneratedJpgDataUrl(jpgDataUrl);
-        setGeneratedJpgFilename(jpgFilename);
         setGeneratedPdfUrl(pdfUrl);
         setGeneratedPdfFilename(pdfFilename);
         setIsReady(true);
       } catch (err) {
-        console.error('Failed to pre-build bill files:', err);
+        console.error('Failed to pre-build PDF:', err);
       } finally {
         if (!cancelled) setIsGenerating(false);
       }
     };
 
-    void prepareAssets();
+    void preparePdf();
     return () => {
       cancelled = true;
     };
@@ -1296,10 +1170,10 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
     .filter(Boolean)
     .join(' • ');
 
-  const triggerFileDownload = (url: string, filename: string, dataUrlFallback?: string) => {
-    const attemptClick = (targetUrl: string) => {
+  const triggerFileDownload = (url: string, filename: string) => {
+    try {
       const link = document.createElement('a');
-      link.href = targetUrl;
+      link.href = url;
       link.download = filename;
       link.style.display = 'none';
       document.body.appendChild(link);
@@ -1311,26 +1185,12 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
           // ignore
         }
       }, 1000);
-    };
-
-    try {
-      attemptClick(url);
     } catch {
-      if (dataUrlFallback && dataUrlFallback !== url) {
-        try {
-          attemptClick(dataUrlFallback);
-        } catch {
-          // ignore
-        }
-      }
+      // ignore
     }
   };
 
-  const buildFreshFilesSync = (): {
-    jpgFile: File;
-    jpgUrl: string;
-    jpgDataUrl: string;
-    jpgFilename: string;
+  const buildFreshPdfSync = (): {
     pdfFile: File;
     pdfUrl: string;
     pdfFilename: string;
@@ -1338,29 +1198,6 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
   } => {
     const bodyInfo = drawA4ReceiptBodyToCanvas(bill, profile);
     const footerInfo = drawSingleLineWhatsAppFooterCanvas();
-
-    const hdJpgCanvas = buildHdA4JpgCanvas(
-      bodyInfo.canvas,
-      footerInfo.canvas,
-      bodyInfo.width,
-      bodyInfo.height,
-      footerInfo.pxWidth,
-      footerInfo.pxHeight
-    );
-    const jpgDataUrl = hdJpgCanvas.toDataURL('image/jpeg', 0.94);
-    const base64 = jpgDataUrl.split(',')[1] || '';
-    const binary = atob(base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    const jpgBlob = new Blob([bytes], { type: 'image/jpeg' });
-    const jpgFilename = makeAsciiBillFilename(bill.billNo, bill.customerName, 'jpg');
-    const jpgFile = new File([jpgBlob], jpgFilename, { type: 'image/jpeg' });
-    let jpgUrl = jpgDataUrl;
-    try {
-      jpgUrl = URL.createObjectURL(jpgBlob);
-    } catch {
-      jpgUrl = jpgDataUrl;
-    }
 
     const pdf = new jsPDF({
       orientation: 'portrait',
@@ -1394,7 +1231,7 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
       pdf.addImage(footerInfo.dataUrl, 'JPEG', marginX, placedFooterY, fW, fH, undefined, 'FAST');
       pdf.link(marginX, placedFooterY, fW, fH, { url: DESIGNER_WHATSAPP_URL });
     }
-    const pdfFilename = makeAsciiBillFilename(bill.billNo, bill.customerName, 'pdf');
+    const pdfFilename = makeAsciiPdfFilename(bill.billNo, bill.customerName);
     const pdfBlob = pdf.output('blob');
     const pdfFile = new File([pdfBlob], pdfFilename, { type: 'application/pdf' });
     let pdfUrl = '';
@@ -1404,24 +1241,14 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
       pdfUrl = pdf.output('datauristring');
     }
 
-    activeJpgUrlRef.current = jpgUrl;
-    activeJpgDataUrlRef.current = jpgDataUrl;
     activePdfUrlRef.current = pdfUrl;
     pdfInstanceRef.current = pdf;
-    jpgFileRef.current = jpgFile;
     pdfFileRef.current = pdfFile;
-    setGeneratedJpgUrl(jpgUrl);
-    setGeneratedJpgDataUrl(jpgDataUrl);
-    setGeneratedJpgFilename(jpgFilename);
     setGeneratedPdfUrl(pdfUrl);
     setGeneratedPdfFilename(pdfFilename);
     setIsReady(true);
 
     return {
-      jpgFile,
-      jpgUrl,
-      jpgDataUrl,
-      jpgFilename,
       pdfFile,
       pdfUrl,
       pdfFilename,
@@ -1429,80 +1256,22 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
     };
   };
 
-  const ensureReadyFilesSync = () => {
-    if (
-      jpgFileRef.current &&
-      pdfFileRef.current &&
-      activeJpgUrlRef.current &&
-      activePdfUrlRef.current &&
-      pdfInstanceRef.current
-    ) {
+  const ensureReadyPdfSync = () => {
+    if (pdfFileRef.current && activePdfUrlRef.current && pdfInstanceRef.current) {
       return {
-        jpgFile: jpgFileRef.current,
-        jpgUrl: activeJpgUrlRef.current,
-        jpgDataUrl: activeJpgDataUrlRef.current || generatedJpgDataUrl,
-        jpgFilename: generatedJpgFilename || jpgFileRef.current.name,
         pdfFile: pdfFileRef.current,
         pdfUrl: activePdfUrlRef.current,
         pdfFilename: generatedPdfFilename || pdfFileRef.current.name,
         pdfInstance: pdfInstanceRef.current,
       };
     }
-    return buildFreshFilesSync();
+    return buildFreshPdfSync();
   };
 
-  // 1. Save HD A4 JPG Image (Native Android Gallery/MediaStore + Filesystem + Web Download)
-  const handleSaveHdJpg = async () => {
-    try {
-      const files = ensureReadyFilesSync();
-      if (isNativeAndroidApp()) {
-        const nativeRes = await saveBillFileNative(files.jpgFile, files.jpgFilename, 'image/jpeg');
-        if (nativeRes.saved) {
-          setJpgSavedSuccess(true);
-          setStatusToast(`✅ HD A4 تصویر محفوظ ہو گئی!\nمقام: ${nativeRes.path}`);
-          window.setTimeout(() => setJpgSavedSuccess(false), 3500);
-          window.setTimeout(() => setStatusToast(''), 6500);
-          return;
-        }
-        // If saving to gallery somehow failed on a restricted device, open native share sheet directly
-        const sharedRes = await shareBillFileNative(
-          files.jpgFile,
-          files.jpgFilename,
-          `Bill #${bill.billNo} - ${profile.shopName}`
-        );
-        if (sharedRes.shared) {
-          setJpgSavedSuccess(true);
-          setStatusToast('✅ تصویر شیئر/محفوظ مینو میں کھول دی گئی!');
-          window.setTimeout(() => setJpgSavedSuccess(false), 3500);
-          window.setTimeout(() => setStatusToast(''), 5000);
-          return;
-        }
-        setStatusToast(
-          `تصویر محفوظ نہیں ہو سکی (${nativeRes.error || 'اسٹوریج ایرر'})۔ براہ کرم نیچے تصویر پر انگلی دبا کر Save کریں۔`
-        );
-        window.setTimeout(() => setStatusToast(''), 6500);
-        return;
-      }
-
-      // Trigger download immediately in the same user gesture (blob URL, data URL fallback)
-      triggerFileDownload(files.jpgUrl, files.jpgFilename, files.jpgDataUrl);
-      setJpgSavedSuccess(true);
-      setStatusToast(
-        '✅ HD A4 تصویر (JPG) ڈاؤنلوڈ شروع ہو گئی! اگر خودکار محفوظ نہ ہو تو نیچے تصویر پر انگلی دبا کر Save Image کریں یا Chrome / نئے APK میں کھولیں۔'
-      );
-      window.setTimeout(() => setJpgSavedSuccess(false), 3500);
-      window.setTimeout(() => setStatusToast(''), 6500);
-    } catch (err) {
-      console.error('Error saving HD JPG:', err);
-      setStatusToast('JPG تصویر بنانے میں مسئلہ۔ براہ کرم دوبارہ کوشش کریں۔');
-      window.setTimeout(() => setStatusToast(''), 3500);
-    }
-  };
-
-  // 2. Save A4 PDF File (Native Android Downloads/MediaStore + Filesystem + jsPDF native .save())
+  // 1. Save A4 PDF File (Native Android Downloads/MediaStore + Filesystem + jsPDF native .save())
   const handleSaveA4PDF = async () => {
     try {
-      const files = ensureReadyFilesSync();
+      const files = ensureReadyPdfSync();
       if (isNativeAndroidApp()) {
         const nativeRes = await saveBillFileNative(
           files.pdfFile,
@@ -1510,6 +1279,7 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
           'application/pdf'
         );
         if (nativeRes.saved) {
+          onPdfSaved?.(bill.id);
           setDownloadSuccess(true);
           setStatusToast(`✅ A4 PDF بل محفوظ ہو گیا!\nمقام: ${nativeRes.path}`);
           window.setTimeout(() => setDownloadSuccess(false), 3500);
@@ -1522,6 +1292,7 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
           `Bill #${bill.billNo} - ${profile.shopName}`
         );
         if (sharedRes.shared) {
+          onPdfSaved?.(bill.id);
           setDownloadSuccess(true);
           setStatusToast('✅ A4 PDF بل شیئر/محفوظ مینو میں کھول دیا گیا!');
           window.setTimeout(() => setDownloadSuccess(false), 3500);
@@ -1535,18 +1306,16 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
         return;
       }
 
-      // Primary web save path: jsPDF's built-in .save() (matches earlier reliable behavior)
       try {
         files.pdfInstance.save(files.pdfFilename);
       } catch {
         triggerFileDownload(files.pdfUrl, files.pdfFilename);
       }
+      onPdfSaved?.(bill.id);
       setDownloadSuccess(true);
-      setStatusToast(
-        '✅ A4 PDF بل ڈاؤنلوڈ شروع ہو گیا! اگر خودکار محفوظ نہ ہو تو "PDF شیئر" دبائیں یا نیچے HD A4 تصویر کو دبا کر Save کریں۔'
-      );
+      setStatusToast('✅ A4 PDF بل ڈاؤنلوڈ شروع ہو گیا!');
       window.setTimeout(() => setDownloadSuccess(false), 3500);
-      window.setTimeout(() => setStatusToast(''), 6500);
+      window.setTimeout(() => setStatusToast(''), 5500);
     } catch (err) {
       console.error('Error creating PDF:', err);
       setStatusToast('PDF بنانے میں خرابی۔ براہ کرم دوبارہ کوشش کریں۔');
@@ -1554,30 +1323,26 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
     }
   };
 
-  // 3. Share REAL FILE (HD A4 JPG or A4 PDF) via Native Capacitor Share OR Synchronous Web Share!
-  const handleShareFile = async (kind: 'jpg' | 'pdf') => {
+  // 2. Share REAL A4 PDF File via Native Capacitor Share OR Synchronous Web Share!
+  const handleSharePDF = async () => {
     try {
-      const files = ensureReadyFilesSync();
-      const targetFile = kind === 'jpg' ? files.jpgFile : files.pdfFile;
-      const targetUrl = kind === 'jpg' ? files.jpgUrl : files.pdfUrl;
-      const targetFilename = kind === 'jpg' ? files.jpgFilename : files.pdfFilename;
-      const label = kind === 'jpg' ? 'HD A4 تصویر (JPG)' : 'A4 PDF بل';
+      const files = ensureReadyPdfSync();
       const title = `Bill #${bill.billNo} - ${profile.shopName}`;
 
-      // Native APK path (bypasses all WebView restrictions offline & online!)
       if (isNativeAndroidApp()) {
-        const res = await shareBillFileNative(targetFile, targetFilename, title);
+        const res = await shareBillFileNative(files.pdfFile, files.pdfFilename, title);
         if (res.canceled) {
           setStatusToast('');
           return;
         }
         if (res.shared) {
-          setStatusToast(`✅ ${label} شیئر مینو میں بھیج دیا گیا!`);
+          onBillSent?.(bill.id);
+          setStatusToast('✅ A4 PDF بل شیئر مینو میں بھیج دیا گیا!');
           window.setTimeout(() => setStatusToast(''), 4000);
           return;
         }
         setStatusToast(
-          `شیئر مینو نہیں کھل سکا (${res.error || 'خرابی'})۔ براہ کرم "${kind === 'jpg' ? 'JPG محفوظ' : 'PDF محفوظ'}" دبائیں۔`
+          `شیئر مینو نہیں کھل سکا (${res.error || 'خرابی'})۔ براہ کرم "PDF محفوظ" دبائیں۔`
         );
         window.setTimeout(() => setStatusToast(''), 5500);
         return;
@@ -1586,14 +1351,15 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
       // Call navigator.share IMMEDIATELY (no await before it!) so Android Chrome never drops file sharing!
       if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
         const supportsFiles =
-          !navigator.canShare || navigator.canShare({ files: [targetFile] });
+          !navigator.canShare || navigator.canShare({ files: [files.pdfFile] });
         if (supportsFiles) {
           try {
             await navigator.share({
-              files: [targetFile],
+              files: [files.pdfFile],
               title,
             });
-            setStatusToast(`✅ ${label} واٹس ایپ / فون میموری پر شیئر کر دیا گیا!`);
+            onBillSent?.(bill.id);
+            setStatusToast('✅ A4 PDF بل واٹس ایپ / فون میموری پر شیئر کر دیا گیا!');
             window.setTimeout(() => setStatusToast(''), 4000);
             return;
           } catch (err: unknown) {
@@ -1601,50 +1367,70 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
               setStatusToast('');
               return;
             }
-            console.warn('File share rejected, trying fallback:', err);
+            console.warn('PDF file share rejected:', err);
           }
         }
       }
 
-      // If PDF file share isn't supported on this device, automatically try HD A4 JPG file share!
-      if (
-        kind === 'pdf' &&
-        typeof navigator !== 'undefined' &&
-        typeof navigator.share === 'function' &&
-        (!navigator.canShare || navigator.canShare({ files: [files.jpgFile] }))
-      ) {
-        try {
-          await navigator.share({
-            files: [files.jpgFile],
-            title,
-          });
-          setStatusToast('✅ HD A4 تصویر (JPG) شیئر کر دی گئی!');
-          window.setTimeout(() => setStatusToast(''), 4000);
-          return;
-        } catch (err: unknown) {
-          if ((err as Error)?.name === 'AbortError') return;
-        }
+      // Last-resort fallback: download the real PDF file directly
+      try {
+        files.pdfInstance.save(files.pdfFilename);
+      } catch {
+        triggerFileDownload(files.pdfUrl, files.pdfFilename);
       }
-
-      // Last-resort fallback: download the real file directly
-      if (kind === 'pdf') {
-        try {
-          files.pdfInstance.save(files.pdfFilename);
-        } catch {
-          triggerFileDownload(targetUrl, targetFilename);
-        }
-      } else {
-        triggerFileDownload(targetUrl, targetFilename, files.jpgDataUrl);
-      }
-      setStatusToast(
-        `✅ ${label} تیار ہے! اگر ڈاؤنلوڈ یا شیئر خودکار نہ کھلے تو نیچے موجود HD A4 تصویر کو انگلی سے دبا کر Save Image / Share کریں۔`
-      );
-      window.setTimeout(() => setStatusToast(''), 6000);
+      setStatusToast('✅ A4 PDF بل ڈاؤنلوڈ شروع ہو گیا — وہاں سے واٹس ایپ پر بھیج سکتے ہیں۔');
+      window.setTimeout(() => setStatusToast(''), 5500);
     } catch (err) {
-      console.error('Error sharing file:', err);
-      setStatusToast('شیئر کرنے میں مسئلہ۔ براہ کرم نیچے موجود تصویر دبا کر محفوظ یا شیئر کریں۔');
+      console.error('Error sharing PDF:', err);
+      setStatusToast('PDF شیئر کرنے میں مسئلہ۔ براہ کرم دوبارہ کوشش کریں۔');
       window.setTimeout(() => setStatusToast(''), 4500);
     }
+  };
+
+  // 3. Send Bill Summary directly to ANY alternate WhatsApp number (without modifying saved bill)
+  const handleSendToCustomWhatsApp = () => {
+    const rawTarget = (altWhatsAppPhone || '').trim();
+    const formattedPhone = formatWhatsAppPhone(rawTarget);
+    if (!formattedPhone) {
+      setStatusToast('براہ کرم درست واٹس ایپ نمبر لکھیں (مثلاً 03XXXXXXXXX)۔');
+      window.setTimeout(() => setStatusToast(''), 4000);
+      return;
+    }
+
+    const upperSummary =
+      upperTotal > 0
+        ? `سائز 18 تا 12: ${upperTotal.toLocaleString()} فٹ (${upperHundred.toFixed(2)} سینکڑے)\n`
+        : '';
+    const lowerSummary =
+      lowerTotal > 0
+        ? `سائز 11 تا 5: ${lowerTotal.toLocaleString()} فٹ (${lowerHundred.toFixed(2)} سینکڑے)\n`
+        : '';
+
+    const message =
+      `*${profile.shopName}*\n` +
+      (profile.ownerName ? `پروپرائٹر: ${profile.ownerName}\n` : '') +
+      `*بل رسید نمبر: #${bill.billNo}*\n` +
+      `کسٹمر: ${bill.customerName || 'محترم گاہک'}\n` +
+      (bill.customerPhone ? `کسٹمر نمبر: ${bill.customerPhone}\n` : '') +
+      `چک کا نام: ${bill.chakName}\n` +
+      `تاریخ: ${bill.date} | وقت: ${bill.time}\n` +
+      `--------------------\n` +
+      upperSummary +
+      lowerSummary +
+      `مجموعی فٹواری: ${bill.grandTotal.toLocaleString()}\n` +
+      `مجموعی سینکڑے: ${bill.grandHundred.toFixed(2)}\n` +
+      (totalBillAmount > 0
+        ? `*مجموعی کل رقم: ${totalBillAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })} روپے*\n`
+        : '') +
+      `--------------------\n` +
+      (profile.businessTagline ? `"${profile.businessTagline}"\n` : '') +
+      `شکریہ!`;
+
+    const url = `https://wa.me/${formattedPhone}?text=${encodeURIComponent(message)}`;
+    openExternalUrl(url);
+    onBillSent?.(bill.id);
+    setStatusToast(`✅ واٹس ایپ (${rawTarget}) کھولا جا رہا ہے!`);
+    window.setTimeout(() => setStatusToast(''), 4000);
   };
 
   return (
@@ -1653,88 +1439,51 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
       dir="rtl"
     >
       <div className="relative w-full max-w-[430px] my-2 sm:my-4 bg-white text-black rounded-3xl shadow-2xl p-3 sm:p-4 flex flex-col">
-        {/* Top Control Bar: HD A4 JPG + WhatsApp JPG + PDF + Close */}
-        <div className="space-y-1.5 pb-2.5 mb-2 border-b border-gray-200 shrink-0">
-          <div className="grid grid-cols-2 gap-1.5">
-            {/* 1. Save HD A4 JPG */}
-            <button
-              type="button"
-              onClick={() => void handleSaveHdJpg()}
-              disabled={isGenerating && !isReady}
-              className="py-2.5 px-2.5 bg-gradient-to-l from-[#042f24] to-[#065f46] hover:brightness-110 active:scale-95 disabled:bg-gray-400 text-[#ffd700] font-black text-xs rounded-xl shadow flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
-              title="HD A4 تصویر (JPG) محفوظ کریں"
-            >
-              {jpgSavedSuccess ? (
-                <>
-                  <Check className="w-4 h-4 text-emerald-300 shrink-0" />
-                  <span>JPG محفوظ!</span>
-                </>
-              ) : (
-                <>
-                  <ImageIcon className="w-4 h-4 shrink-0" />
-                  <span>JPG محفوظ</span>
-                </>
-              )}
-            </button>
+        {/* Top Control Bar: PDF Save + PDF Share + Close (Single Clean Row) */}
+        <div className="grid grid-cols-5 gap-1.5 items-center pb-2.5 mb-2 border-b border-gray-200 shrink-0">
+          {/* 1. Save A4 PDF */}
+          <button
+            type="button"
+            onClick={() => void handleSaveA4PDF()}
+            disabled={isGenerating && !isReady}
+            className="col-span-2 py-2.5 px-2 bg-[#8e24aa] hover:bg-[#7b1fa2] active:scale-95 disabled:bg-gray-400 text-white font-black text-xs rounded-xl shadow flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+            title="A4 سائز PDF بل محفوظ کریں"
+          >
+            {downloadSuccess ? (
+              <>
+                <Check className="w-4 h-4 text-emerald-300 shrink-0" />
+                <span>PDF محفوظ!</span>
+              </>
+            ) : (
+              <>
+                <FileText className="w-4 h-4 shrink-0" />
+                <span>PDF محفوظ</span>
+              </>
+            )}
+          </button>
 
-            {/* 2. Share HD A4 JPG directly to WhatsApp */}
-            <button
-              type="button"
-              onClick={() => void handleShareFile('jpg')}
-              disabled={isGenerating && !isReady}
-              className="py-2.5 px-2.5 bg-[#16a34a] hover:bg-[#15803d] active:scale-95 disabled:bg-gray-400 text-white font-black text-xs rounded-xl shadow flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
-              title="واٹس ایپ پر HD A4 تصویر شیئر کریں"
-            >
-              <Share2 className="w-4 h-4 shrink-0" />
-              <span>واٹس ایپ JPG</span>
-            </button>
-          </div>
+          {/* 2. Share A4 PDF */}
+          <button
+            type="button"
+            onClick={() => void handleSharePDF()}
+            disabled={isGenerating && !isReady}
+            className="col-span-2 py-2.5 px-2 bg-[#16a34a] hover:bg-[#15803d] active:scale-95 disabled:bg-gray-400 text-white font-black text-xs rounded-xl shadow flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+            title="A4 PDF فائل واٹس ایپ پر شیئر کریں"
+          >
+            <Share2 className="w-4 h-4 shrink-0" />
+            <span>PDF شیئر</span>
+          </button>
 
-          <div className="grid grid-cols-5 gap-1.5 items-center">
-            {/* 3. Save A4 PDF */}
-            <button
-              type="button"
-              onClick={() => void handleSaveA4PDF()}
-              disabled={isGenerating && !isReady}
-              className="col-span-2 py-2 px-2 bg-[#8e24aa] hover:bg-[#7b1fa2] active:scale-95 disabled:bg-gray-400 text-white font-black text-xs rounded-xl shadow flex items-center justify-center gap-1 cursor-pointer touch-manipulation whitespace-nowrap"
-              title="A4 سائز PDF بل محفوظ کریں"
-            >
-              {downloadSuccess ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-                  <span>PDF محفوظ!</span>
-                </>
-              ) : (
-                <>
-                  <FileText className="w-3.5 h-3.5 shrink-0" />
-                  <span>PDF محفوظ</span>
-                </>
-              )}
-            </button>
-
-            {/* 4. Share A4 PDF */}
-            <button
-              type="button"
-              onClick={() => void handleShareFile('pdf')}
-              disabled={isGenerating && !isReady}
-              className="col-span-2 py-2 px-2 bg-indigo-600 hover:bg-indigo-700 active:scale-95 disabled:bg-gray-400 text-white font-black text-xs rounded-xl shadow flex items-center justify-center gap-1 cursor-pointer touch-manipulation whitespace-nowrap"
-              title="A4 PDF فائل واٹس ایپ پر شیئر کریں"
-            >
-              <Download className="w-3.5 h-3.5 shrink-0" />
-              <span>PDF شیئر</span>
-            </button>
-
-            {/* 5. Close */}
-            <button
-              type="button"
-              onClick={onClose}
-              title="بند کریں"
-              className="col-span-1 py-2 px-1 bg-gray-200 hover:bg-gray-300 active:scale-95 text-gray-800 font-black text-xs rounded-xl shadow flex items-center justify-center gap-0.5 cursor-pointer touch-manipulation shrink-0"
-            >
-              <X className="w-3.5 h-3.5 shrink-0" />
-              <span>بند</span>
-            </button>
-          </div>
+          {/* 3. Close */}
+          <button
+            type="button"
+            onClick={onClose}
+            title="بند کریں"
+            className="col-span-1 py-2.5 px-1 bg-gray-200 hover:bg-gray-300 active:scale-95 text-gray-800 font-black text-xs rounded-xl shadow flex items-center justify-center gap-0.5 cursor-pointer touch-manipulation shrink-0"
+          >
+            <X className="w-4 h-4 shrink-0" />
+            <span>بند</span>
+          </button>
         </div>
 
         {/* Status Toast */}
@@ -1744,57 +1493,82 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
           </div>
         )}
 
-        {/* Loading indicator while pre-building offline A4 assets */}
+        {/* Loading indicator while pre-building A4 PDF */}
         {isGenerating && !isReady && (
           <div className="mb-2 p-2 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs text-center font-bold">
-            HD A4 بل تصویر اور PDF تیار ہو رہا ہے...
+            A4 PDF بل تیار ہو رہا ہے...
           </div>
         )}
 
-        {/* Guaranteed Offline HD A4 JPG Preview & Download Card */}
-        {isReady && (generatedJpgDataUrl || generatedJpgUrl) && (
-          <div className="mb-3 p-2.5 bg-emerald-50 border-2 border-emerald-500 rounded-2xl text-center space-y-2 shadow-sm">
-            <div className="flex items-center justify-center gap-1.5 text-emerald-950 font-black text-xs">
+        {/* Clean PDF Ready Strip */}
+        {isReady && generatedPdfUrl && (
+          <div className="mb-2.5 px-3 py-2 bg-emerald-50 border border-emerald-400 rounded-xl flex items-center justify-between gap-2 shadow-sm">
+            <div className="flex items-center gap-1.5 text-emerald-950 font-black text-xs">
               <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>HD A4 بل تیار ہے</span>
+              <span>A4 PDF بل تیار ہے</span>
             </div>
+            <button
+              type="button"
+              onClick={() => void handleSaveA4PDF()}
+              className="py-1.5 px-2.5 bg-[#064e3b] hover:bg-[#042f24] active:scale-95 text-[#ffd700] font-black text-[11px] rounded-lg shadow flex items-center justify-center gap-1 cursor-pointer touch-manipulation whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span>ڈاؤنلوڈ</span>
+            </button>
+          </div>
+        )}
 
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                onClick={() => void handleSaveHdJpg()}
-                className="py-2 px-2 bg-[#064e3b] hover:bg-[#042f24] active:scale-95 text-[#ffd700] font-black text-[11.5px] rounded-xl shadow flex items-center justify-center gap-1 cursor-pointer touch-manipulation whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5 shrink-0" />
-                <span>A4 JPG ڈاؤنلوڈ</span>
-              </button>
-
-              {generatedPdfUrl && (
+        {/* Optional Alternate WhatsApp Number Sender (when customer's number has no WhatsApp) */}
+        <div className="mb-2.5">
+          {!showAltWhatsApp ? (
+            <button
+              type="button"
+              onClick={() => {
+                setAltWhatsAppPhone('');
+                setShowAltWhatsApp(true);
+              }}
+              className="w-full py-1.5 px-2.5 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-900 rounded-xl text-[11px] font-black flex items-center justify-center gap-1.5 cursor-pointer transition"
+            >
+              <MessageCircle className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span>کسی اور واٹس ایپ نمبر پر بھیجیں</span>
+            </button>
+          ) : (
+            <div className="p-2.5 bg-emerald-50 border border-emerald-400 rounded-xl space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-black text-emerald-950">
+                  دوسرے واٹس ایپ نمبر پر بھیجیں:
+                </span>
                 <button
                   type="button"
-                  onClick={() => void handleSaveA4PDF()}
-                  className="py-2 px-2 bg-[#8e24aa] hover:bg-[#7b1fa2] active:scale-95 text-white font-black text-[11.5px] rounded-xl shadow flex items-center justify-center gap-1 cursor-pointer touch-manipulation whitespace-nowrap"
+                  onClick={() => setShowAltWhatsApp(false)}
+                  className="text-[10.5px] font-bold text-gray-600 hover:text-black cursor-pointer"
                 >
-                  <FileText className="w-3.5 h-3.5 shrink-0" />
-                  <span>A4 PDF ڈاؤنلوڈ</span>
+                  بند
                 </button>
-              )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="tel"
+                  dir="ltr"
+                  value={altWhatsAppPhone}
+                  onChange={(e) => setAltWhatsAppPhone(e.target.value)}
+                  placeholder="03XXXXXXXXX"
+                  className="flex-1 min-w-0 py-1.5 px-2.5 rounded-lg border border-emerald-400 bg-white text-black font-mono text-xs outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+                <button
+                  type="button"
+                  onClick={handleSendToCustomWhatsApp}
+                  className="py-1.5 px-3 bg-[#16a34a] hover:bg-[#15803d] active:scale-95 text-white font-black text-xs rounded-lg shadow shrink-0 cursor-pointer whitespace-nowrap"
+                >
+                  بھیجیں
+                </button>
+              </div>
+              <p className="text-[10px] text-emerald-900 font-semibold leading-snug">
+                اصل بل کا نمبر تبدیل نہیں ہو گا۔ پوری <strong>PDF فائل</strong> کسی اور نمبر پر بھیجنے کے لیے اوپر <strong>PDF شیئر</strong> دبا کر واٹس ایپ میں مطلوبہ رابطہ منتخب کریں۔
+              </p>
             </div>
-
-            {/* Direct HD A4 image so long-press Save Image / Share works in EVERY Android WebView offline */}
-            <div className="overflow-hidden rounded-xl border border-emerald-300 bg-white shadow-inner">
-              <img
-                src={generatedJpgDataUrl || generatedJpgUrl || ''}
-                alt={`Bill #${bill.billNo} HD A4`}
-                className="w-full h-auto block select-auto"
-              />
-            </div>
-
-            <p className="text-[10px] text-emerald-950 font-bold leading-snug">
-              اگر بٹن سے ڈاؤنلوڈ نہ ہو تو اوپر کی <strong>HD A4 تصویر کو انگلی سے دبا کر رکھیں (Save Image / Share)</strong> — یہ طریقہ ہر موبائل میں آن لائن اور آف لائن 100% چلتا ہے۔
-            </p>
-          </div>
-        )}
+          )}
+        </div>
 
         {/* Preview Container */}
         <div className="border-2 border-black rounded-2xl p-2.5 sm:p-3 bg-white w-full max-w-[395px] mx-auto shadow-sm space-y-2">

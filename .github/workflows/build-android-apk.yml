@@ -55,7 +55,7 @@ jobs:
       - name: Install Capacitor Android Tooling
         run: npm install --no-save --legacy-peer-deps @capacitor/cli@6 @capacitor/android@6
 
-      - name: Prepare Native MediaSave Plugin Template
+      - name: Prepare Native Android Plugins (MediaSave + LiveUpdate)
         run: |
           cat << 'EOF' > /tmp/MediaSavePlugin.java.tpl
           package __PKG__;
@@ -158,7 +158,6 @@ jobs:
                       call.resolve(ret);
                   } catch (Exception e) {
                       try {
-                          // Safe app-scoped external fallback so save never fails silently
                           byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
                           String baseDir = isImage
                               ? Environment.DIRECTORY_PICTURES
@@ -183,17 +182,311 @@ jobs:
           }
           EOF
 
+          cat << 'EOF' > /tmp/LiveUpdatePlugin.java.tpl
+          package __PKG__;
+
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import java.io.BufferedInputStream;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.util.zip.ZipEntry;
+          import java.util.zip.ZipInputStream;
+
+          @CapacitorPlugin(name = "LiveUpdate")
+          public class LiveUpdatePlugin extends Plugin {
+              private static final String OTA_PREFS = "abuhamad_ota";
+              private static final String WEBVIEW_PREFS = "CapWebViewSettings";
+
+              @PluginMethod
+              public void getCurrentVersion(PluginCall call) {
+                  SharedPreferences prefs = getContext().getSharedPreferences(OTA_PREFS, Context.MODE_PRIVATE);
+                  JSObject ret = new JSObject();
+                  ret.put("version", prefs.getString("active_version", ""));
+                  call.resolve(ret);
+              }
+
+              @PluginMethod
+              public void notifyAppReady(PluginCall call) {
+                  SharedPreferences prefs = getContext().getSharedPreferences(OTA_PREFS, Context.MODE_PRIVATE);
+                  String activeVer = prefs.getString("active_version", "");
+                  String pendingVer = prefs.getString("pending_version", "");
+                  prefs.edit()
+                      .putBoolean("active_ready", true)
+                      .putInt("fail_count", 0)
+                      .apply();
+
+                  File root = new File(getContext().getFilesDir(), "ota_bundles");
+                  if (root.exists() && root.isDirectory()) {
+                      File[] children = root.listFiles();
+                      if (children != null) {
+                          String keepActive = sanitize(activeVer);
+                          String keepPending = sanitize(pendingVer);
+                          for (File child : children) {
+                              String name = child.getName();
+                              if (!name.equals(keepActive) && !name.equals(keepPending)) {
+                                  deleteRecursive(child);
+                              }
+                          }
+                      }
+                  }
+
+                  JSObject ret = new JSObject();
+                  ret.put("ok", true);
+                  call.resolve(ret);
+              }
+
+              @PluginMethod
+              public void downloadAndStage(PluginCall call) {
+                  String urlStr = call.getString("url", "");
+                  String version = call.getString("version", "");
+                  if (urlStr == null || !urlStr.startsWith("https://") || version == null || version.isEmpty()) {
+                      call.reject("Invalid OTA update parameters");
+                      return;
+                  }
+
+                  new Thread(() -> {
+                      File tmpDir = null;
+                      try {
+                          String safeVer = sanitize(version);
+                          File root = new File(getContext().getFilesDir(), "ota_bundles");
+                          if (!root.exists()) root.mkdirs();
+
+                          File finalDir = new File(root, safeVer);
+                          tmpDir = new File(root, safeVer + "_tmp");
+                          if (tmpDir.exists()) deleteRecursive(tmpDir);
+                          tmpDir.mkdirs();
+
+                          HttpURLConnection conn = openWithRedirects(urlStr, 5);
+                          int code = conn.getResponseCode();
+                          if (code < 200 || code >= 300) {
+                              conn.disconnect();
+                              throw new Exception("HTTP " + code);
+                          }
+
+                          String canonicalTmp = tmpDir.getCanonicalPath() + File.separator;
+                          byte[] buffer = new byte[8192];
+                          try (InputStream is = new BufferedInputStream(conn.getInputStream());
+                               ZipInputStream zis = new ZipInputStream(is)) {
+                              ZipEntry entry;
+                              while ((entry = zis.getNextEntry()) != null) {
+                                  String name = entry.getName();
+                                  if (name == null || name.isEmpty()) {
+                                      zis.closeEntry();
+                                      continue;
+                                  }
+                                  File outFile = new File(tmpDir, name);
+                                  String canonicalOut = outFile.getCanonicalPath();
+                                  if (!canonicalOut.startsWith(canonicalTmp)) {
+                                      throw new Exception("Blocked unsafe zip entry");
+                                  }
+                                  if (entry.isDirectory()) {
+                                      outFile.mkdirs();
+                                  } else {
+                                      File parent = outFile.getParentFile();
+                                      if (parent != null && !parent.exists()) parent.mkdirs();
+                                      try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                                          int len;
+                                          while ((len = zis.read(buffer)) != -1) {
+                                              fos.write(buffer, 0, len);
+                                          }
+                                          fos.flush();
+                                      }
+                                  }
+                                  zis.closeEntry();
+                              }
+                          } finally {
+                              conn.disconnect();
+                          }
+
+                          File indexFile = new File(tmpDir, "index.html");
+                          if (!indexFile.exists() || indexFile.length() == 0) {
+                              throw new Exception("Downloaded bundle missing index.html");
+                          }
+
+                          if (finalDir.exists()) deleteRecursive(finalDir);
+                          if (!tmpDir.renameTo(finalDir)) {
+                              throw new Exception("Failed to activate staged folder");
+                          }
+
+                          SharedPreferences prefs = getContext().getSharedPreferences(OTA_PREFS, Context.MODE_PRIVATE);
+                          prefs.edit()
+                              .putString("pending_path", finalDir.getAbsolutePath())
+                              .putString("pending_version", version)
+                              .apply();
+
+                          JSObject ret = new JSObject();
+                          ret.put("staged", true);
+                          ret.put("version", version);
+                          ret.put("path", finalDir.getAbsolutePath());
+                          call.resolve(ret);
+                      } catch (Exception e) {
+                          if (tmpDir != null && tmpDir.exists()) deleteRecursive(tmpDir);
+                          call.reject("Update download failed: " + e.getMessage());
+                      }
+                  }).start();
+              }
+
+              @PluginMethod
+              public void applyUpdate(PluginCall call) {
+                  SharedPreferences otaPrefs = getContext().getSharedPreferences(OTA_PREFS, Context.MODE_PRIVATE);
+                  String targetPath = call.getString("path", otaPrefs.getString("pending_path", ""));
+                  String targetVersion = call.getString("version", otaPrefs.getString("pending_version", ""));
+
+                  if (targetPath == null || targetPath.isEmpty() || !new File(targetPath, "index.html").exists()) {
+                      call.reject("No staged update bundle found");
+                      return;
+                  }
+
+                  SharedPreferences webPrefs = getContext().getSharedPreferences(WEBVIEW_PREFS, Context.MODE_PRIVATE);
+                  webPrefs.edit().putString("serverBasePath", targetPath).apply();
+
+                  otaPrefs.edit()
+                      .putString("active_version", targetVersion)
+                      .putString("active_path", targetPath)
+                      .putBoolean("active_ready", false)
+                      .putInt("fail_count", 0)
+                      .remove("pending_path")
+                      .remove("pending_version")
+                      .apply();
+
+                  getActivity().runOnUiThread(() -> {
+                      try {
+                          getBridge().setServerBasePath(targetPath);
+                      } catch (Exception ignored) {
+                      }
+                  });
+
+                  JSObject ret = new JSObject();
+                  ret.put("applied", true);
+                  call.resolve(ret);
+              }
+
+              private static HttpURLConnection openWithRedirects(String urlStr, int maxRedirects) throws Exception {
+                  String current = urlStr;
+                  for (int i = 0; i < maxRedirects; i++) {
+                      HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
+                      conn.setInstanceFollowRedirects(true);
+                      conn.setConnectTimeout(15000);
+                      conn.setReadTimeout(60000);
+                      conn.setRequestProperty("Cache-Control", "no-cache");
+                      int code = conn.getResponseCode();
+                      if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                          String location = conn.getHeaderField("Location");
+                          conn.disconnect();
+                          if (location == null || location.isEmpty()) {
+                              throw new Exception("Redirect without Location header");
+                          }
+                          current = new URL(new URL(current), location).toString();
+                          continue;
+                      }
+                      return conn;
+                  }
+                  throw new Exception("Too many redirects");
+              }
+
+              private static String sanitize(String input) {
+                  if (input == null) return "";
+                  return input.replaceAll("[^a-zA-Z0-9._-]", "_");
+              }
+
+              private static void deleteRecursive(File file) {
+                  if (file == null || !file.exists()) return;
+                  if (file.isDirectory()) {
+                      File[] children = file.listFiles();
+                      if (children != null) {
+                          for (File child : children) deleteRecursive(child);
+                      }
+                  }
+                  file.delete();
+              }
+          }
+          EOF
+
           cat << 'EOF' > /tmp/MainActivity.java.tpl
           package __PKG__;
 
+          import android.content.SharedPreferences;
+          import android.os.Build;
           import android.os.Bundle;
           import com.getcapacitor.BridgeActivity;
+          import java.io.File;
 
           public class MainActivity extends BridgeActivity {
               @Override
               public void onCreate(Bundle savedInstanceState) {
+                  prepareLiveUpdateBundle();
                   registerPlugin(MediaSavePlugin.class);
+                  registerPlugin(LiveUpdatePlugin.class);
                   super.onCreate(savedInstanceState);
+              }
+
+              private void prepareLiveUpdateBundle() {
+                  try {
+                      long nativeVer = 0;
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                          nativeVer = getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode();
+                      } else {
+                          nativeVer = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+                      }
+
+                      SharedPreferences otaPrefs = getSharedPreferences("abuhamad_ota", MODE_PRIVATE);
+                      SharedPreferences webPrefs = getSharedPreferences("CapWebViewSettings", MODE_PRIVATE);
+                      long savedNativeVer = otaPrefs.getLong("native_version_code", -1);
+
+                      if (savedNativeVer != nativeVer) {
+                          // New APK installed: reset OTA path so fresh bundled web assets load
+                          webPrefs.edit().remove("serverBasePath").apply();
+                          otaPrefs.edit()
+                              .clear()
+                              .putLong("native_version_code", nativeVer)
+                              .putBoolean("active_ready", true)
+                              .apply();
+                          return;
+                      }
+
+                      String pendingPath = otaPrefs.getString("pending_path", "");
+                      String pendingVer = otaPrefs.getString("pending_version", "");
+                      if (pendingPath != null && !pendingPath.isEmpty() && new File(pendingPath, "index.html").exists()) {
+                          webPrefs.edit().putString("serverBasePath", pendingPath).apply();
+                          otaPrefs.edit()
+                              .putString("active_version", pendingVer)
+                              .putString("active_path", pendingPath)
+                              .putBoolean("active_ready", false)
+                              .putInt("fail_count", 0)
+                              .remove("pending_path")
+                              .remove("pending_version")
+                              .apply();
+                          return;
+                      }
+
+                      boolean activeReady = otaPrefs.getBoolean("active_ready", true);
+                      int failCount = otaPrefs.getInt("fail_count", 0);
+                      if (!activeReady) {
+                          failCount++;
+                          if (failCount >= 2) {
+                              // Auto-rollback to safe built-in APK assets
+                              webPrefs.edit().remove("serverBasePath").apply();
+                              otaPrefs.edit()
+                                  .remove("active_version")
+                                  .remove("active_path")
+                                  .putBoolean("active_ready", true)
+                                  .putInt("fail_count", 0)
+                                  .apply();
+                          } else {
+                              otaPrefs.edit().putInt("fail_count", failCount).apply();
+                          }
+                      }
+                  } catch (Exception ignored) {
+                  }
               }
           }
           EOF
@@ -206,6 +499,7 @@ jobs:
           PKG_DIR="android/app/src/main/java/com/abuhamad/chackcalculator"
           mkdir -p "$PKG_DIR"
           sed 's/__PKG__/com.abuhamad.chackcalculator/g' /tmp/MediaSavePlugin.java.tpl > "$PKG_DIR/MediaSavePlugin.java"
+          sed 's/__PKG__/com.abuhamad.chackcalculator/g' /tmp/LiveUpdatePlugin.java.tpl > "$PKG_DIR/LiveUpdatePlugin.java"
           sed 's/__PKG__/com.abuhamad.chackcalculator/g' /tmp/MainActivity.java.tpl > "$PKG_DIR/MainActivity.java"
           node -e "
             const fs = require('fs');
@@ -248,12 +542,13 @@ jobs:
           cp dist/admin.html dist-admin/index.html
           node -e "require('fs').writeFileSync('dist-admin/ota-config.json', JSON.stringify({appKey:'admin',versionUrl:'${{ steps.meta.outputs.base_url }}/ota/admin-version.json',buildVersion:'${{ steps.meta.outputs.version }}'}, null, 2))"
           cp capacitor.config.json capacitor.config.bak.json
-          node -e "require('fs').writeFileSync('capacitor.config.json', JSON.stringify({appId:'com.abuhamad.admin',appName:'ایڈمن پینل',webDir:'dist-admin',android:{allowMixedContent:true},plugins:{CapacitorUpdater:{autoUpdate:false,statsUrl:'',appReadyTimeout:10000,resetWhenUpdate:true,autoDeleteFailed:true,autoDeletePrevious:true}}}, null, 2))"
+          node -e "require('fs').writeFileSync('capacitor.config.json', JSON.stringify({appId:'com.abuhamad.admin',appName:'ایڈمن پینل',webDir:'dist-admin',android:{allowMixedContent:true}}, null, 2))"
           npx cap add android
           npx cap sync android
           PKG_DIR="android/app/src/main/java/com/abuhamad/admin"
           mkdir -p "$PKG_DIR"
           sed 's/__PKG__/com.abuhamad.admin/g' /tmp/MediaSavePlugin.java.tpl > "$PKG_DIR/MediaSavePlugin.java"
+          sed 's/__PKG__/com.abuhamad.admin/g' /tmp/LiveUpdatePlugin.java.tpl > "$PKG_DIR/LiveUpdatePlugin.java"
           sed 's/__PKG__/com.abuhamad.admin/g' /tmp/MainActivity.java.tpl > "$PKG_DIR/MainActivity.java"
           node -e "
             const fs = require('fs');
@@ -306,7 +601,7 @@ jobs:
           name: Chack Calculator & Admin APKs (v1.0.${{ steps.meta.outputs.run_number }})
           body: |
             Abu-Hamad GRFX Native Android APKs (v${{ steps.meta.outputs.version }}):
-            - Chack-Calculator.apk (Customer Calculator App - Native Gallery JPG, Downloads PDF, WhatsApp Share & Live Auto-Updates)
+            - Chack-Calculator.apk (Customer Calculator App - Native Gallery JPG, Downloads PDF, WhatsApp Share & Play Store-Style Live Auto-Updates)
             - AbuHamad-Admin.apk (Standalone Admin Control App - Live Auto-Updates)
           files: |
             Chack-Calculator.apk

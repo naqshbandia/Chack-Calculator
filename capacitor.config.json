@@ -4,15 +4,5 @@
   "webDir": "dist",
   "android": {
     "allowMixedContent": true
-  },
-  "plugins": {
-    "CapacitorUpdater": {
-      "autoUpdate": false,
-      "statsUrl": "",
-      "appReadyTimeout": 10000,
-      "resetWhenUpdate": true,
-      "autoDeleteFailed": true,
-      "autoDeletePrevious": true
-    }
   }
 }

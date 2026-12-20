@@ -56,6 +56,10 @@ export interface SavedBill {
   hundredAmountLower?: number;
   totalBillAmount?: number;
   createdAt: number;
+  updatedAt?: number;
+  isSent?: boolean;
+  sentAt?: number;
+  pdfSaved?: boolean;
   shopProfile?: ShopProfile;
 }
 
