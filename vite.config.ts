@@ -94,6 +94,8 @@ export default defineConfig(() => {
             '**/admin-pwa-*.png',
             '**/firebase-applet-config.json',
             '**/assets/aistudio/**',
+            '**/ota/**',
+            '**/ota-config.json',
           ],
           navigateFallbackDenylist: [
             /\/blacklist\.json/,

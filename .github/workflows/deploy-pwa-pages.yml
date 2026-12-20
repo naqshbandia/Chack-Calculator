@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   build-and-deploy:
-    name: Build & Deploy PWA
+    name: Build & Deploy PWA + Live OTA Bundles
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -38,6 +38,38 @@ jobs:
 
       - name: Build Production Bundle
         run: npm run build
+
+      - name: Package Self-Hosted Live OTA Bundles (Customer + Admin)
+        run: |
+          OWNER_LC=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          REPO="${{ github.event.repository.name }}"
+          if [ "$REPO" = "${OWNER_LC}.github.io" ]; then
+            BASE_URL="https://${OWNER_LC}.github.io"
+          else
+            BASE_URL="https://${OWNER_LC}.github.io/${REPO}"
+          fi
+          VERSION="1.0.${{ github.run_number }}-${GITHUB_SHA::7}"
+          PUBLISHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+          mkdir -p dist/ota
+
+          # 1. Build Customer Calculator OTA zip (includes its own ota-config.json)
+          rm -rf /tmp/ota-calc && cp -r dist /tmp/ota-calc
+          rm -rf /tmp/ota-calc/ota
+          node -e "require('fs').writeFileSync('/tmp/ota-calc/ota-config.json', JSON.stringify({appKey:'calculator',versionUrl:'${BASE_URL}/ota/version.json',buildVersion:'${VERSION}'}, null, 2))"
+          (cd /tmp/ota-calc && zip -qr "$OLDPWD/dist/ota/calculator.zip" .)
+
+          # 2. Build Standalone Admin Panel OTA zip (includes its own ota-config.json)
+          rm -rf /tmp/ota-admin && cp -r dist /tmp/ota-admin
+          rm -rf /tmp/ota-admin/ota
+          cp /tmp/ota-admin/admin.html /tmp/ota-admin/index.html
+          node -e "require('fs').writeFileSync('/tmp/ota-admin/ota-config.json', JSON.stringify({appKey:'admin',versionUrl:'${BASE_URL}/ota/admin-version.json',buildVersion:'${VERSION}'}, null, 2))"
+          (cd /tmp/ota-admin && zip -qr "$OLDPWD/dist/ota/admin.zip" .)
+
+          # 3. Write version manifests checked automatically by installed APKs
+          node -e "require('fs').writeFileSync('dist/ota/version.json', JSON.stringify({version:'${VERSION}',url:'${BASE_URL}/ota/calculator.zip',publishedAt:'${PUBLISHED_AT}'}, null, 2))"
+          node -e "require('fs').writeFileSync('dist/ota/admin-version.json', JSON.stringify({version:'${VERSION}',url:'${BASE_URL}/ota/admin.zip',publishedAt:'${PUBLISHED_AT}'}, null, 2))"
+          rm -rf /tmp/ota-calc /tmp/ota-admin
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5

@@ -8,6 +8,11 @@ import {
   computeSectionSubtotal,
   isLinkedRatePair,
 } from '../utils/calculator';
+import {
+  isNativeAndroidApp,
+  saveBillFileNative,
+  shareBillFileNative,
+} from '../utils/nativeBillFiles';
 
 interface Props {
   isOpen: boolean;
@@ -1042,102 +1047,6 @@ function makeAsciiBillFilename(billNo: string, customerName: string, ext: 'jpg' 
   return ext === 'jpg' ? `${base}_A4.jpg` : `${base}.pdf`;
 }
 
-function blobToBase64Pure(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      const commaIdx = result.indexOf(',');
-      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
-    };
-    reader.onerror = () => reject(reader.error || new Error('FileReader error'));
-    reader.readAsDataURL(blob);
-  });
-}
-
-interface CapFilesystemPlugin {
-  writeFile: (opts: {
-    path: string;
-    data: string;
-    directory: string;
-    recursive?: boolean;
-  }) => Promise<{ uri: string }>;
-  getUri: (opts: { path: string; directory: string }) => Promise<{ uri: string }>;
-}
-
-interface CapSharePlugin {
-  share: (opts: { title?: string; url?: string; dialogTitle?: string }) => Promise<unknown>;
-}
-
-interface CapRuntime {
-  isNativePlatform?: () => boolean;
-  Plugins?: {
-    Filesystem?: CapFilesystemPlugin;
-    Share?: CapSharePlugin;
-  };
-}
-
-function getCapRuntime(): CapRuntime | null {
-  if (typeof window === 'undefined') return null;
-  const cap = (window as unknown as { Capacitor?: CapRuntime }).Capacitor;
-  if (!cap || !cap.isNativePlatform?.()) return null;
-  return cap;
-}
-
-async function tryNativeSaveFile(
-  blob: Blob,
-  filename: string
-): Promise<{ saved: boolean; path?: string }> {
-  const cap = getCapRuntime();
-  const fs = cap?.Plugins?.Filesystem;
-  if (!fs) return { saved: false };
-  try {
-    const base64 = await blobToBase64Pure(blob);
-    const relPath = `AbuHamad_Bills/${filename}`;
-    await fs.writeFile({
-      path: relPath,
-      data: base64,
-      directory: 'DOCUMENTS',
-      recursive: true,
-    });
-    return { saved: true, path: `Documents/${relPath}` };
-  } catch (err) {
-    console.warn('Native Filesystem save failed:', err);
-    return { saved: false };
-  }
-}
-
-async function tryNativeShareFile(
-  blob: Blob,
-  filename: string,
-  title: string
-): Promise<boolean> {
-  const cap = getCapRuntime();
-  const fs = cap?.Plugins?.Filesystem;
-  const share = cap?.Plugins?.Share;
-  if (!fs || !share) return false;
-  try {
-    const base64 = await blobToBase64Pure(blob);
-    await fs.writeFile({
-      path: filename,
-      data: base64,
-      directory: 'CACHE',
-      recursive: true,
-    });
-    const uriRes = await fs.getUri({ path: filename, directory: 'CACHE' });
-    if (!uriRes?.uri) return false;
-    await share.share({
-      title,
-      url: uriRes.uri,
-      dialogTitle: title,
-    });
-    return true;
-  } catch (err) {
-    console.warn('Native Share failed:', err);
-    return false;
-  }
-}
-
 export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopProfile }) => {
   const [isGenerating, setIsGenerating] = useState(false);
   const [isReady, setIsReady] = useState(false);
@@ -1152,6 +1061,8 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
 
   const activePdfUrlRef = useRef<string | null>(null);
   const activeJpgUrlRef = useRef<string | null>(null);
+  const activeJpgDataUrlRef = useRef<string>('');
+  const pdfInstanceRef = useRef<jsPDF | null>(null);
   const pdfFileRef = useRef<File | null>(null);
   const jpgFileRef = useRef<File | null>(null);
   const buildKeyRef = useRef<string>('');
@@ -1173,6 +1084,8 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
       scheduleRevokeUrl(activeJpgUrlRef.current, 5000);
       activePdfUrlRef.current = null;
       activeJpgUrlRef.current = null;
+      activeJpgDataUrlRef.current = '';
+      pdfInstanceRef.current = null;
       pdfFileRef.current = null;
       jpgFileRef.current = null;
     };
@@ -1185,6 +1098,8 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
       if (activeJpgUrlRef.current) scheduleRevokeUrl(activeJpgUrlRef.current, 5000);
       activePdfUrlRef.current = null;
       activeJpgUrlRef.current = null;
+      activeJpgDataUrlRef.current = '';
+      pdfInstanceRef.current = null;
       pdfFileRef.current = null;
       jpgFileRef.current = null;
       buildKeyRef.current = '';
@@ -1309,7 +1224,9 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
         }
 
         activeJpgUrlRef.current = jpgUrl;
+        activeJpgDataUrlRef.current = jpgDataUrl;
         activePdfUrlRef.current = pdfUrl;
+        pdfInstanceRef.current = pdf;
         jpgFileRef.current = jpgFile;
         pdfFileRef.current = pdfFile;
         buildKeyRef.current = key;
@@ -1379,21 +1296,34 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
     .filter(Boolean)
     .join(' • ');
 
-  const triggerFileDownload = (url: string, filename: string) => {
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    link.rel = 'noopener';
-    link.style.display = 'none';
-    document.body.appendChild(link);
-    link.click();
-    window.setTimeout(() => {
-      try {
-        document.body.removeChild(link);
-      } catch {
-        // ignore
+  const triggerFileDownload = (url: string, filename: string, dataUrlFallback?: string) => {
+    const attemptClick = (targetUrl: string) => {
+      const link = document.createElement('a');
+      link.href = targetUrl;
+      link.download = filename;
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      window.setTimeout(() => {
+        try {
+          document.body.removeChild(link);
+        } catch {
+          // ignore
+        }
+      }, 1000);
+    };
+
+    try {
+      attemptClick(url);
+    } catch {
+      if (dataUrlFallback && dataUrlFallback !== url) {
+        try {
+          attemptClick(dataUrlFallback);
+        } catch {
+          // ignore
+        }
       }
-    }, 5000);
+    }
   };
 
   const buildFreshFilesSync = (): {
@@ -1404,6 +1334,7 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
     pdfFile: File;
     pdfUrl: string;
     pdfFilename: string;
+    pdfInstance: jsPDF;
   } => {
     const bodyInfo = drawA4ReceiptBodyToCanvas(bill, profile);
     const footerInfo = drawSingleLineWhatsAppFooterCanvas();
@@ -1474,7 +1405,9 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
     }
 
     activeJpgUrlRef.current = jpgUrl;
+    activeJpgDataUrlRef.current = jpgDataUrl;
     activePdfUrlRef.current = pdfUrl;
+    pdfInstanceRef.current = pdf;
     jpgFileRef.current = jpgFile;
     pdfFileRef.current = pdfFile;
     setGeneratedJpgUrl(jpgUrl);
@@ -1484,41 +1417,78 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
     setGeneratedPdfFilename(pdfFilename);
     setIsReady(true);
 
-    return { jpgFile, jpgUrl, jpgDataUrl, jpgFilename, pdfFile, pdfUrl, pdfFilename };
+    return {
+      jpgFile,
+      jpgUrl,
+      jpgDataUrl,
+      jpgFilename,
+      pdfFile,
+      pdfUrl,
+      pdfFilename,
+      pdfInstance: pdf,
+    };
   };
 
   const ensureReadyFilesSync = () => {
-    if (jpgFileRef.current && pdfFileRef.current && activeJpgUrlRef.current && activePdfUrlRef.current) {
+    if (
+      jpgFileRef.current &&
+      pdfFileRef.current &&
+      activeJpgUrlRef.current &&
+      activePdfUrlRef.current &&
+      pdfInstanceRef.current
+    ) {
       return {
         jpgFile: jpgFileRef.current,
         jpgUrl: activeJpgUrlRef.current,
-        jpgDataUrl: generatedJpgDataUrl,
+        jpgDataUrl: activeJpgDataUrlRef.current || generatedJpgDataUrl,
         jpgFilename: generatedJpgFilename || jpgFileRef.current.name,
         pdfFile: pdfFileRef.current,
         pdfUrl: activePdfUrlRef.current,
         pdfFilename: generatedPdfFilename || pdfFileRef.current.name,
+        pdfInstance: pdfInstanceRef.current,
       };
     }
     return buildFreshFilesSync();
   };
 
-  // 1. Save HD A4 JPG Image (Native APK Filesystem + Web Download + Long-Press Fallback)
+  // 1. Save HD A4 JPG Image (Native Android Gallery/MediaStore + Filesystem + Web Download)
   const handleSaveHdJpg = async () => {
     try {
       const files = ensureReadyFilesSync();
-      const nativeRes = await tryNativeSaveFile(files.jpgFile, files.jpgFilename);
-      if (nativeRes.saved) {
-        setJpgSavedSuccess(true);
-        setStatusToast(`✅ HD A4 تصویر فون میموری میں محفوظ ہو گئی!\nفولڈر: ${nativeRes.path}`);
-        window.setTimeout(() => setJpgSavedSuccess(false), 3500);
-        window.setTimeout(() => setStatusToast(''), 6000);
+      if (isNativeAndroidApp()) {
+        const nativeRes = await saveBillFileNative(files.jpgFile, files.jpgFilename, 'image/jpeg');
+        if (nativeRes.saved) {
+          setJpgSavedSuccess(true);
+          setStatusToast(`✅ HD A4 تصویر محفوظ ہو گئی!\nمقام: ${nativeRes.path}`);
+          window.setTimeout(() => setJpgSavedSuccess(false), 3500);
+          window.setTimeout(() => setStatusToast(''), 6500);
+          return;
+        }
+        // If saving to gallery somehow failed on a restricted device, open native share sheet directly
+        const sharedRes = await shareBillFileNative(
+          files.jpgFile,
+          files.jpgFilename,
+          `Bill #${bill.billNo} - ${profile.shopName}`
+        );
+        if (sharedRes.shared) {
+          setJpgSavedSuccess(true);
+          setStatusToast('✅ تصویر شیئر/محفوظ مینو میں کھول دی گئی!');
+          window.setTimeout(() => setJpgSavedSuccess(false), 3500);
+          window.setTimeout(() => setStatusToast(''), 5000);
+          return;
+        }
+        setStatusToast(
+          `تصویر محفوظ نہیں ہو سکی (${nativeRes.error || 'اسٹوریج ایرر'})۔ براہ کرم نیچے تصویر پر انگلی دبا کر Save کریں۔`
+        );
+        window.setTimeout(() => setStatusToast(''), 6500);
         return;
       }
 
-      triggerFileDownload(files.jpgUrl, files.jpgFilename);
+      // Trigger download immediately in the same user gesture (blob URL, data URL fallback)
+      triggerFileDownload(files.jpgUrl, files.jpgFilename, files.jpgDataUrl);
       setJpgSavedSuccess(true);
       setStatusToast(
-        '✅ HD A4 تصویر (JPG) ڈاؤنلوڈ شروع ہو گئی! اگر خودکار محفوظ نہ ہو تو نیچے تصویر پر انگلی دبا کر Save Image کریں یا "واٹس ایپ تصویر" سے شیئر کریں۔'
+        '✅ HD A4 تصویر (JPG) ڈاؤنلوڈ شروع ہو گئی! اگر خودکار محفوظ نہ ہو تو نیچے تصویر پر انگلی دبا کر Save Image کریں یا Chrome / نئے APK میں کھولیں۔'
       );
       window.setTimeout(() => setJpgSavedSuccess(false), 3500);
       window.setTimeout(() => setStatusToast(''), 6500);
@@ -1529,23 +1499,51 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
     }
   };
 
-  // 2. Save A4 PDF File (Native APK Filesystem + Web Download + Share Fallback)
+  // 2. Save A4 PDF File (Native Android Downloads/MediaStore + Filesystem + jsPDF native .save())
   const handleSaveA4PDF = async () => {
     try {
       const files = ensureReadyFilesSync();
-      const nativeRes = await tryNativeSaveFile(files.pdfFile, files.pdfFilename);
-      if (nativeRes.saved) {
-        setDownloadSuccess(true);
-        setStatusToast(`✅ A4 PDF بل فون میموری میں محفوظ ہو گیا!\nفولڈر: ${nativeRes.path}`);
-        window.setTimeout(() => setDownloadSuccess(false), 3500);
-        window.setTimeout(() => setStatusToast(''), 6000);
+      if (isNativeAndroidApp()) {
+        const nativeRes = await saveBillFileNative(
+          files.pdfFile,
+          files.pdfFilename,
+          'application/pdf'
+        );
+        if (nativeRes.saved) {
+          setDownloadSuccess(true);
+          setStatusToast(`✅ A4 PDF بل محفوظ ہو گیا!\nمقام: ${nativeRes.path}`);
+          window.setTimeout(() => setDownloadSuccess(false), 3500);
+          window.setTimeout(() => setStatusToast(''), 6500);
+          return;
+        }
+        const sharedRes = await shareBillFileNative(
+          files.pdfFile,
+          files.pdfFilename,
+          `Bill #${bill.billNo} - ${profile.shopName}`
+        );
+        if (sharedRes.shared) {
+          setDownloadSuccess(true);
+          setStatusToast('✅ A4 PDF بل شیئر/محفوظ مینو میں کھول دیا گیا!');
+          window.setTimeout(() => setDownloadSuccess(false), 3500);
+          window.setTimeout(() => setStatusToast(''), 5000);
+          return;
+        }
+        setStatusToast(
+          `PDF محفوظ نہیں ہو سکا (${nativeRes.error || 'اسٹوریج ایرر'})۔ براہ کرم "PDF شیئر" بٹن آزمائیں۔`
+        );
+        window.setTimeout(() => setStatusToast(''), 6500);
         return;
       }
 
-      triggerFileDownload(files.pdfUrl, files.pdfFilename);
+      // Primary web save path: jsPDF's built-in .save() (matches earlier reliable behavior)
+      try {
+        files.pdfInstance.save(files.pdfFilename);
+      } catch {
+        triggerFileDownload(files.pdfUrl, files.pdfFilename);
+      }
       setDownloadSuccess(true);
       setStatusToast(
-        '✅ A4 PDF بل ڈاؤنلوڈ شروع ہو گیا! اگر فون میں خودکار محفوظ نہ ہو تو "PDF شیئر کریں" یا نیچے HD A4 تصویر کو دبا کر Save کریں۔'
+        '✅ A4 PDF بل ڈاؤنلوڈ شروع ہو گیا! اگر خودکار محفوظ نہ ہو تو "PDF شیئر" دبائیں یا نیچے HD A4 تصویر کو دبا کر Save کریں۔'
       );
       window.setTimeout(() => setDownloadSuccess(false), 3500);
       window.setTimeout(() => setStatusToast(''), 6500);
@@ -1567,13 +1565,22 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
       const title = `Bill #${bill.billNo} - ${profile.shopName}`;
 
       // Native APK path (bypasses all WebView restrictions offline & online!)
-      if (getCapRuntime()?.Plugins?.Share) {
-        const sharedNatively = await tryNativeShareFile(targetFile, targetFilename, title);
-        if (sharedNatively) {
+      if (isNativeAndroidApp()) {
+        const res = await shareBillFileNative(targetFile, targetFilename, title);
+        if (res.canceled) {
+          setStatusToast('');
+          return;
+        }
+        if (res.shared) {
           setStatusToast(`✅ ${label} شیئر مینو میں بھیج دیا گیا!`);
           window.setTimeout(() => setStatusToast(''), 4000);
           return;
         }
+        setStatusToast(
+          `شیئر مینو نہیں کھل سکا (${res.error || 'خرابی'})۔ براہ کرم "${kind === 'jpg' ? 'JPG محفوظ' : 'PDF محفوظ'}" دبائیں۔`
+        );
+        window.setTimeout(() => setStatusToast(''), 5500);
+        return;
       }
 
       // Call navigator.share IMMEDIATELY (no await before it!) so Android Chrome never drops file sharing!
@@ -1620,7 +1627,15 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
       }
 
       // Last-resort fallback: download the real file directly
-      triggerFileDownload(targetUrl, targetFilename);
+      if (kind === 'pdf') {
+        try {
+          files.pdfInstance.save(files.pdfFilename);
+        } catch {
+          triggerFileDownload(targetUrl, targetFilename);
+        }
+      } else {
+        triggerFileDownload(targetUrl, targetFilename, files.jpgDataUrl);
+      }
       setStatusToast(
         `✅ ${label} تیار ہے! اگر ڈاؤنلوڈ یا شیئر خودکار نہ کھلے تو نیچے موجود HD A4 تصویر کو انگلی سے دبا کر Save Image / Share کریں۔`
       );
@@ -1638,7 +1653,7 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
       dir="rtl"
     >
       <div className="relative w-full max-w-[430px] my-2 sm:my-4 bg-white text-black rounded-3xl shadow-2xl p-3 sm:p-4 flex flex-col">
-        {/* Top Control Bar: HD A4 JPG + WhatsApp Image + PDF + Close */}
+        {/* Top Control Bar: HD A4 JPG + WhatsApp JPG + PDF + Close */}
         <div className="space-y-1.5 pb-2.5 mb-2 border-b border-gray-200 shrink-0">
           <div className="grid grid-cols-2 gap-1.5">
             {/* 1. Save HD A4 JPG */}
@@ -1646,7 +1661,7 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
               type="button"
               onClick={() => void handleSaveHdJpg()}
               disabled={isGenerating && !isReady}
-              className="py-2.5 px-2 bg-gradient-to-l from-[#042f24] to-[#065f46] hover:brightness-110 active:scale-95 disabled:bg-gray-400 text-[#ffd700] font-black text-xs rounded-xl shadow flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+              className="py-2.5 px-2.5 bg-gradient-to-l from-[#042f24] to-[#065f46] hover:brightness-110 active:scale-95 disabled:bg-gray-400 text-[#ffd700] font-black text-xs rounded-xl shadow flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
               title="HD A4 تصویر (JPG) محفوظ کریں"
             >
               {jpgSavedSuccess ? (
@@ -1657,7 +1672,7 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
               ) : (
                 <>
                   <ImageIcon className="w-4 h-4 shrink-0" />
-                  <span>JPG محفوظ (HD A4)</span>
+                  <span>JPG محفوظ</span>
                 </>
               )}
             </button>
@@ -1667,11 +1682,11 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
               type="button"
               onClick={() => void handleShareFile('jpg')}
               disabled={isGenerating && !isReady}
-              className="py-2.5 px-2 bg-[#16a34a] hover:bg-[#15803d] active:scale-95 disabled:bg-gray-400 text-white font-black text-xs rounded-xl shadow flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
+              className="py-2.5 px-2.5 bg-[#16a34a] hover:bg-[#15803d] active:scale-95 disabled:bg-gray-400 text-white font-black text-xs rounded-xl shadow flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
               title="واٹس ایپ پر HD A4 تصویر شیئر کریں"
             >
               <Share2 className="w-4 h-4 shrink-0" />
-              <span>واٹس ایپ تصویر (JPG)</span>
+              <span>واٹس ایپ JPG</span>
             </button>
           </div>
 
@@ -1681,7 +1696,7 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
               type="button"
               onClick={() => void handleSaveA4PDF()}
               disabled={isGenerating && !isReady}
-              className="col-span-2 py-2 px-2 bg-[#8e24aa] hover:bg-[#7b1fa2] active:scale-95 disabled:bg-gray-400 text-white font-black text-[11.5px] rounded-xl shadow flex items-center justify-center gap-1 cursor-pointer touch-manipulation whitespace-nowrap"
+              className="col-span-2 py-2 px-2 bg-[#8e24aa] hover:bg-[#7b1fa2] active:scale-95 disabled:bg-gray-400 text-white font-black text-xs rounded-xl shadow flex items-center justify-center gap-1 cursor-pointer touch-manipulation whitespace-nowrap"
               title="A4 سائز PDF بل محفوظ کریں"
             >
               {downloadSuccess ? (
@@ -1692,7 +1707,7 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
               ) : (
                 <>
                   <FileText className="w-3.5 h-3.5 shrink-0" />
-                  <span>PDF محفوظ (A4)</span>
+                  <span>PDF محفوظ</span>
                 </>
               )}
             </button>
@@ -1702,11 +1717,11 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
               type="button"
               onClick={() => void handleShareFile('pdf')}
               disabled={isGenerating && !isReady}
-              className="col-span-2 py-2 px-2 bg-indigo-600 hover:bg-indigo-700 active:scale-95 disabled:bg-gray-400 text-white font-black text-[11.5px] rounded-xl shadow flex items-center justify-center gap-1 cursor-pointer touch-manipulation whitespace-nowrap"
+              className="col-span-2 py-2 px-2 bg-indigo-600 hover:bg-indigo-700 active:scale-95 disabled:bg-gray-400 text-white font-black text-xs rounded-xl shadow flex items-center justify-center gap-1 cursor-pointer touch-manipulation whitespace-nowrap"
               title="A4 PDF فائل واٹس ایپ پر شیئر کریں"
             >
               <Download className="w-3.5 h-3.5 shrink-0" />
-              <span>PDF شیئر کریں</span>
+              <span>PDF شیئر</span>
             </button>
 
             {/* 5. Close */}
@@ -1714,7 +1729,7 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
               type="button"
               onClick={onClose}
               title="بند کریں"
-              className="col-span-1 py-2 px-1 bg-gray-200 hover:bg-gray-300 active:scale-95 text-gray-800 font-black text-[11.5px] rounded-xl shadow flex items-center justify-center gap-1 cursor-pointer touch-manipulation shrink-0"
+              className="col-span-1 py-2 px-1 bg-gray-200 hover:bg-gray-300 active:scale-95 text-gray-800 font-black text-xs rounded-xl shadow flex items-center justify-center gap-0.5 cursor-pointer touch-manipulation shrink-0"
             >
               <X className="w-3.5 h-3.5 shrink-0" />
               <span>بند</span>
@@ -1739,30 +1754,30 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
         {/* Guaranteed Offline HD A4 JPG Preview & Download Card */}
         {isReady && (generatedJpgDataUrl || generatedJpgUrl) && (
           <div className="mb-3 p-2.5 bg-emerald-50 border-2 border-emerald-500 rounded-2xl text-center space-y-2 shadow-sm">
-            <div className="flex items-center justify-center gap-1.5 text-emerald-950 font-black text-[11.5px]">
+            <div className="flex items-center justify-center gap-1.5 text-emerald-950 font-black text-xs">
               <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>HD A4 بل تصویر اور PDF تیار ہے (آف لائن محفوظ کرنے کے لیے تیار)</span>
+              <span>HD A4 بل تیار ہے</span>
             </div>
 
             <div className="grid grid-cols-2 gap-1.5">
-              <a
-                href={generatedJpgUrl || generatedJpgDataUrl}
-                download={generatedJpgFilename || `Bill_${bill.billNo}_A4.jpg`}
-                className="py-1.5 px-2 bg-[#064e3b] hover:bg-[#042f24] text-[#ffd700] font-black text-[11px] rounded-xl shadow flex items-center justify-center gap-1 cursor-pointer touch-manipulation whitespace-nowrap"
+              <button
+                type="button"
+                onClick={() => void handleSaveHdJpg()}
+                className="py-2 px-2 bg-[#064e3b] hover:bg-[#042f24] active:scale-95 text-[#ffd700] font-black text-[11.5px] rounded-xl shadow flex items-center justify-center gap-1 cursor-pointer touch-manipulation whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5 shrink-0" />
                 <span>A4 JPG ڈاؤنلوڈ</span>
-              </a>
+              </button>
 
               {generatedPdfUrl && (
-                <a
-                  href={generatedPdfUrl}
-                  download={generatedPdfFilename || `Bill_${bill.billNo}.pdf`}
-                  className="py-1.5 px-2 bg-[#8e24aa] hover:bg-[#7b1fa2] text-white font-black text-[11px] rounded-xl shadow flex items-center justify-center gap-1 cursor-pointer touch-manipulation whitespace-nowrap"
+                <button
+                  type="button"
+                  onClick={() => void handleSaveA4PDF()}
+                  className="py-2 px-2 bg-[#8e24aa] hover:bg-[#7b1fa2] active:scale-95 text-white font-black text-[11.5px] rounded-xl shadow flex items-center justify-center gap-1 cursor-pointer touch-manipulation whitespace-nowrap"
                 >
                   <FileText className="w-3.5 h-3.5 shrink-0" />
                   <span>A4 PDF ڈاؤنلوڈ</span>
-                </a>
+                </button>
               )}
             </div>
 

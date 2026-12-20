@@ -36,14 +36,194 @@ jobs:
       - name: Build Production Web & PWA Bundle
         run: npm run build
 
-      - name: Install Capacitor Android Tooling
-        run: npm install --no-save --legacy-peer-deps @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/filesystem@6 @capacitor/share@6
+      - name: Compute Live OTA Config & Build Metadata
+        id: meta
+        run: |
+          OWNER_LC=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          REPO="${{ github.event.repository.name }}"
+          if [ "$REPO" = "${OWNER_LC}.github.io" ]; then
+            BASE_URL="https://${OWNER_LC}.github.io"
+          else
+            BASE_URL="https://${OWNER_LC}.github.io/${REPO}"
+          fi
+          VERSION="1.0.${{ github.run_number }}-${GITHUB_SHA::7}"
+          echo "base_url=${BASE_URL}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "run_number=${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          node -e "require('fs').writeFileSync('dist/ota-config.json', JSON.stringify({appKey:'calculator',versionUrl:'${BASE_URL}/ota/version.json',buildVersion:'${VERSION}'}, null, 2))"
 
-      - name: Add & Sync Android Native Project
+      - name: Install Capacitor Android Tooling
+        run: npm install --no-save --legacy-peer-deps @capacitor/cli@6 @capacitor/android@6
+
+      - name: Prepare Native MediaSave Plugin Template
+        run: |
+          cat << 'EOF' > /tmp/MediaSavePlugin.java.tpl
+          package __PKG__;
+
+          import android.content.ContentResolver;
+          import android.content.ContentValues;
+          import android.media.MediaScannerConnection;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Environment;
+          import android.provider.MediaStore;
+          import android.util.Base64;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.OutputStream;
+
+          @CapacitorPlugin(name = "MediaSave")
+          public class MediaSavePlugin extends Plugin {
+              @PluginMethod
+              public void saveFile(PluginCall call) {
+                  String filename = call.getString("filename", "bill.bin");
+                  String mimeType = call.getString("mimeType", "application/octet-stream");
+                  String base64 = call.getString("base64", "");
+                  boolean isImage = Boolean.TRUE.equals(call.getBoolean("isImage", false));
+
+                  if (base64 == null || base64.isEmpty()) {
+                      call.reject("Empty file data");
+                      return;
+                  }
+
+                  try {
+                      byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                          ContentResolver resolver = getContext().getContentResolver();
+                          ContentValues values = new ContentValues();
+                          values.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
+                          values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
+                          String relDir = isImage
+                              ? Environment.DIRECTORY_PICTURES + "/AbuHamadBills"
+                              : Environment.DIRECTORY_DOWNLOADS + "/AbuHamadBills";
+                          values.put(MediaStore.MediaColumns.RELATIVE_PATH, relDir);
+                          values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+                          Uri collection = isImage
+                              ? MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                              : MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+
+                          Uri itemUri = resolver.insert(collection, values);
+                          if (itemUri == null) {
+                              throw new Exception("MediaStore insert returned null");
+                          }
+                          try (OutputStream out = resolver.openOutputStream(itemUri)) {
+                              if (out == null) {
+                                  throw new Exception("OutputStream is null");
+                              }
+                              out.write(bytes);
+                              out.flush();
+                          }
+                          values.clear();
+                          values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                          resolver.update(itemUri, values, null, null);
+
+                          JSObject ret = new JSObject();
+                          ret.put("saved", true);
+                          ret.put("path", relDir + "/" + filename);
+                          ret.put("uri", itemUri.toString());
+                          call.resolve(ret);
+                          return;
+                      }
+
+                      // Android 9 and below fallback
+                      String baseDir = isImage
+                          ? Environment.DIRECTORY_PICTURES
+                          : Environment.DIRECTORY_DOWNLOADS;
+                      File dir = new File(Environment.getExternalStoragePublicDirectory(baseDir), "AbuHamadBills");
+                      if (!dir.exists() && !dir.mkdirs()) {
+                          dir = getContext().getExternalFilesDir(baseDir);
+                      }
+                      File outFile = new File(dir, filename);
+                      try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                          fos.write(bytes);
+                          fos.flush();
+                      }
+                      MediaScannerConnection.scanFile(
+                          getContext(),
+                          new String[]{outFile.getAbsolutePath()},
+                          new String[]{mimeType},
+                          null
+                      );
+
+                      JSObject ret = new JSObject();
+                      ret.put("saved", true);
+                      ret.put("path", baseDir + "/AbuHamadBills/" + filename);
+                      ret.put("uri", Uri.fromFile(outFile).toString());
+                      call.resolve(ret);
+                  } catch (Exception e) {
+                      try {
+                          // Safe app-scoped external fallback so save never fails silently
+                          byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+                          String baseDir = isImage
+                              ? Environment.DIRECTORY_PICTURES
+                              : Environment.DIRECTORY_DOWNLOADS;
+                          File fallbackDir = new File(getContext().getExternalFilesDir(baseDir), "AbuHamadBills");
+                          if (!fallbackDir.exists()) fallbackDir.mkdirs();
+                          File outFile = new File(fallbackDir, filename);
+                          try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                              fos.write(bytes);
+                              fos.flush();
+                          }
+                          JSObject ret = new JSObject();
+                          ret.put("saved", true);
+                          ret.put("path", "AppFiles/" + baseDir + "/AbuHamadBills/" + filename);
+                          ret.put("uri", Uri.fromFile(outFile).toString());
+                          call.resolve(ret);
+                      } catch (Exception e2) {
+                          call.reject("Save failed: " + e2.getMessage());
+                      }
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > /tmp/MainActivity.java.tpl
+          package __PKG__;
+
+          import android.os.Bundle;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  registerPlugin(MediaSavePlugin.class);
+                  super.onCreate(savedInstanceState);
+              }
+          }
+          EOF
+
+      - name: Add & Sync Customer Android Native Project
         run: |
           rm -rf android
           npx cap add android
           npx cap sync android
+          PKG_DIR="android/app/src/main/java/com/abuhamad/chackcalculator"
+          mkdir -p "$PKG_DIR"
+          sed 's/__PKG__/com.abuhamad.chackcalculator/g' /tmp/MediaSavePlugin.java.tpl > "$PKG_DIR/MediaSavePlugin.java"
+          sed 's/__PKG__/com.abuhamad.chackcalculator/g' /tmp/MainActivity.java.tpl > "$PKG_DIR/MainActivity.java"
+          node -e "
+            const fs = require('fs');
+            const mPath = 'android/app/src/main/AndroidManifest.xml';
+            let m = fs.readFileSync(mPath, 'utf8');
+            if (!m.includes('WRITE_EXTERNAL_STORAGE')) {
+              m = m.replace('<application', '<uses-permission android:name=\"android.permission.WRITE_EXTERNAL_STORAGE\" android:maxSdkVersion=\"28\" />\n    <uses-permission android:name=\"android.permission.READ_EXTERNAL_STORAGE\" android:maxSdkVersion=\"32\" />\n    <application');
+            }
+            if (!m.includes('requestLegacyExternalStorage')) {
+              m = m.replace('<application', '<application android:requestLegacyExternalStorage=\"true\"');
+            }
+            fs.writeFileSync(mPath, m);
+            const gPath = 'android/app/build.gradle';
+            let g = fs.readFileSync(gPath, 'utf8');
+            g = g.replace(/versionCode\s+\d+/, 'versionCode ${{ steps.meta.outputs.run_number }}');
+            g = g.replace(/versionName\s+\"[^\"]+\"/, 'versionName \"1.0.${{ steps.meta.outputs.run_number }}\"');
+            fs.writeFileSync(gPath, g);
+          "
 
       - name: Apply App Launcher Icon
         run: |
@@ -66,10 +246,32 @@ jobs:
           rm -rf dist-admin android
           cp -r dist dist-admin
           cp dist/admin.html dist-admin/index.html
+          node -e "require('fs').writeFileSync('dist-admin/ota-config.json', JSON.stringify({appKey:'admin',versionUrl:'${{ steps.meta.outputs.base_url }}/ota/admin-version.json',buildVersion:'${{ steps.meta.outputs.version }}'}, null, 2))"
           cp capacitor.config.json capacitor.config.bak.json
-          node -e "require('fs').writeFileSync('capacitor.config.json', JSON.stringify({appId:'com.abuhamad.admin',appName:'ایڈمن پینل',webDir:'dist-admin',android:{allowMixedContent:true}}, null, 2))"
+          node -e "require('fs').writeFileSync('capacitor.config.json', JSON.stringify({appId:'com.abuhamad.admin',appName:'ایڈمن پینل',webDir:'dist-admin',android:{allowMixedContent:true},plugins:{CapacitorUpdater:{autoUpdate:false,statsUrl:'',appReadyTimeout:10000,resetWhenUpdate:true,autoDeleteFailed:true,autoDeletePrevious:true}}}, null, 2))"
           npx cap add android
           npx cap sync android
+          PKG_DIR="android/app/src/main/java/com/abuhamad/admin"
+          mkdir -p "$PKG_DIR"
+          sed 's/__PKG__/com.abuhamad.admin/g' /tmp/MediaSavePlugin.java.tpl > "$PKG_DIR/MediaSavePlugin.java"
+          sed 's/__PKG__/com.abuhamad.admin/g' /tmp/MainActivity.java.tpl > "$PKG_DIR/MainActivity.java"
+          node -e "
+            const fs = require('fs');
+            const mPath = 'android/app/src/main/AndroidManifest.xml';
+            let m = fs.readFileSync(mPath, 'utf8');
+            if (!m.includes('WRITE_EXTERNAL_STORAGE')) {
+              m = m.replace('<application', '<uses-permission android:name=\"android.permission.WRITE_EXTERNAL_STORAGE\" android:maxSdkVersion=\"28\" />\n    <uses-permission android:name=\"android.permission.READ_EXTERNAL_STORAGE\" android:maxSdkVersion=\"32\" />\n    <application');
+            }
+            if (!m.includes('requestLegacyExternalStorage')) {
+              m = m.replace('<application', '<application android:requestLegacyExternalStorage=\"true\"');
+            }
+            fs.writeFileSync(mPath, m);
+            const gPath = 'android/app/build.gradle';
+            let g = fs.readFileSync(gPath, 'utf8');
+            g = g.replace(/versionCode\s+\d+/, 'versionCode ${{ steps.meta.outputs.run_number }}');
+            g = g.replace(/versionName\s+\"[^\"]+\"/, 'versionName \"1.0.${{ steps.meta.outputs.run_number }}\"');
+            fs.writeFileSync(gPath, g);
+          "
           rm -rf android/app/src/main/res/mipmap-anydpi-v26
           for dir in android/app/src/main/res/mipmap-mdpi android/app/src/main/res/mipmap-hdpi android/app/src/main/res/mipmap-xhdpi android/app/src/main/res/mipmap-xxhdpi android/app/src/main/res/mipmap-xxxhdpi; do
             mkdir -p "$dir"
@@ -101,11 +303,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
-          name: Chack Calculator & Admin APKs (Latest)
+          name: Chack Calculator & Admin APKs (v1.0.${{ steps.meta.outputs.run_number }})
           body: |
-            Abu-Hamad GRFX Native Android APKs:
-            - Chack-Calculator.apk (Customer Calculator App)
-            - AbuHamad-Admin.apk (Standalone Admin Control App)
+            Abu-Hamad GRFX Native Android APKs (v${{ steps.meta.outputs.version }}):
+            - Chack-Calculator.apk (Customer Calculator App - Native Gallery JPG, Downloads PDF, WhatsApp Share & Live Auto-Updates)
+            - AbuHamad-Admin.apk (Standalone Admin Control App - Live Auto-Updates)
           files: |
             Chack-Calculator.apk
             AbuHamad-Admin.apk
