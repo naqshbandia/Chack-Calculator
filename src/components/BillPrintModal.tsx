@@ -1032,6 +1032,112 @@ function canvasToJpegBlob(canvas: HTMLCanvasElement, quality = 0.94): Promise<Bl
   });
 }
 
+function makeAsciiBillFilename(billNo: string, customerName: string, ext: 'jpg' | 'pdf'): string {
+  const cleanNo = (billNo || '000000').replace(/[^A-Za-z0-9_-]+/g, '') || '000000';
+  const asciiName = (customerName || '')
+    .replace(/[^A-Za-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 18);
+  const base = asciiName ? `Bill_${cleanNo}_${asciiName}` : `Bill_${cleanNo}`;
+  return ext === 'jpg' ? `${base}_A4.jpg` : `${base}.pdf`;
+}
+
+function blobToBase64Pure(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error || new Error('FileReader error'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+interface CapFilesystemPlugin {
+  writeFile: (opts: {
+    path: string;
+    data: string;
+    directory: string;
+    recursive?: boolean;
+  }) => Promise<{ uri: string }>;
+  getUri: (opts: { path: string; directory: string }) => Promise<{ uri: string }>;
+}
+
+interface CapSharePlugin {
+  share: (opts: { title?: string; url?: string; dialogTitle?: string }) => Promise<unknown>;
+}
+
+interface CapRuntime {
+  isNativePlatform?: () => boolean;
+  Plugins?: {
+    Filesystem?: CapFilesystemPlugin;
+    Share?: CapSharePlugin;
+  };
+}
+
+function getCapRuntime(): CapRuntime | null {
+  if (typeof window === 'undefined') return null;
+  const cap = (window as unknown as { Capacitor?: CapRuntime }).Capacitor;
+  if (!cap || !cap.isNativePlatform?.()) return null;
+  return cap;
+}
+
+async function tryNativeSaveFile(
+  blob: Blob,
+  filename: string
+): Promise<{ saved: boolean; path?: string }> {
+  const cap = getCapRuntime();
+  const fs = cap?.Plugins?.Filesystem;
+  if (!fs) return { saved: false };
+  try {
+    const base64 = await blobToBase64Pure(blob);
+    const relPath = `AbuHamad_Bills/${filename}`;
+    await fs.writeFile({
+      path: relPath,
+      data: base64,
+      directory: 'DOCUMENTS',
+      recursive: true,
+    });
+    return { saved: true, path: `Documents/${relPath}` };
+  } catch (err) {
+    console.warn('Native Filesystem save failed:', err);
+    return { saved: false };
+  }
+}
+
+async function tryNativeShareFile(
+  blob: Blob,
+  filename: string,
+  title: string
+): Promise<boolean> {
+  const cap = getCapRuntime();
+  const fs = cap?.Plugins?.Filesystem;
+  const share = cap?.Plugins?.Share;
+  if (!fs || !share) return false;
+  try {
+    const base64 = await blobToBase64Pure(blob);
+    await fs.writeFile({
+      path: filename,
+      data: base64,
+      directory: 'CACHE',
+      recursive: true,
+    });
+    const uriRes = await fs.getUri({ path: filename, directory: 'CACHE' });
+    if (!uriRes?.uri) return false;
+    await share.share({
+      title,
+      url: uriRes.uri,
+      dialogTitle: title,
+    });
+    return true;
+  } catch (err) {
+    console.warn('Native Share failed:', err);
+    return false;
+  }
+}
+
 export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopProfile }) => {
   const [isGenerating, setIsGenerating] = useState(false);
   const [isReady, setIsReady] = useState(false);
@@ -1116,9 +1222,6 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
 
         const bodyInfo = drawA4ReceiptBodyToCanvas(bill, activeProfile);
         const footerInfo = drawSingleLineWhatsAppFooterCanvas();
-        const safeCustomer = (bill.customerName || 'Customer')
-          .replace(/[^\w\u0600-\u06FF]+/g, '_')
-          .slice(0, 32);
 
         // 1. Build HD A4 JPG (1654 x 2339 px)
         const hdJpgCanvas = buildHdA4JpgCanvas(
@@ -1132,7 +1235,7 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
         const jpgBlob = await canvasToJpegBlob(hdJpgCanvas, 0.94);
         if (cancelled) return;
 
-        const jpgFilename = `Bill_${bill.billNo}_${safeCustomer}_A4.jpg`;
+        const jpgFilename = makeAsciiBillFilename(bill.billNo, bill.customerName, 'jpg');
         const jpgFile = new File([jpgBlob], jpgFilename, { type: 'image/jpeg' });
         let jpgUrl = '';
         let jpgDataUrl = '';
@@ -1182,7 +1285,7 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
           pdf.link(marginX, placedFooterY, fW, fH, { url: DESIGNER_WHATSAPP_URL });
         }
 
-        const pdfFilename = `Bill_${bill.billNo}_${safeCustomer}.pdf`;
+        const pdfFilename = makeAsciiBillFilename(bill.billNo, bill.customerName, 'pdf');
         const pdfBlob = pdf.output('blob');
         const pdfFile = new File([pdfBlob], pdfFilename, { type: 'application/pdf' });
         let pdfUrl = '';
@@ -1304,9 +1407,6 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
   } => {
     const bodyInfo = drawA4ReceiptBodyToCanvas(bill, profile);
     const footerInfo = drawSingleLineWhatsAppFooterCanvas();
-    const safeCustomer = (bill.customerName || 'Customer')
-      .replace(/[^\w\u0600-\u06FF]+/g, '_')
-      .slice(0, 32);
 
     const hdJpgCanvas = buildHdA4JpgCanvas(
       bodyInfo.canvas,
@@ -1322,7 +1422,7 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
     const jpgBlob = new Blob([bytes], { type: 'image/jpeg' });
-    const jpgFilename = `Bill_${bill.billNo}_${safeCustomer}_A4.jpg`;
+    const jpgFilename = makeAsciiBillFilename(bill.billNo, bill.customerName, 'jpg');
     const jpgFile = new File([jpgBlob], jpgFilename, { type: 'image/jpeg' });
     let jpgUrl = jpgDataUrl;
     try {
@@ -1363,7 +1463,7 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
       pdf.addImage(footerInfo.dataUrl, 'JPEG', marginX, placedFooterY, fW, fH, undefined, 'FAST');
       pdf.link(marginX, placedFooterY, fW, fH, { url: DESIGNER_WHATSAPP_URL });
     }
-    const pdfFilename = `Bill_${bill.billNo}_${safeCustomer}.pdf`;
+    const pdfFilename = makeAsciiBillFilename(bill.billNo, bill.customerName, 'pdf');
     const pdfBlob = pdf.output('blob');
     const pdfFile = new File([pdfBlob], pdfFilename, { type: 'application/pdf' });
     let pdfUrl = '';
@@ -1402,14 +1502,23 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
     return buildFreshFilesSync();
   };
 
-  // 1. Save HD A4 JPG Image (Works 100% offline & online on all phones)
-  const handleSaveHdJpg = () => {
+  // 1. Save HD A4 JPG Image (Native APK Filesystem + Web Download + Long-Press Fallback)
+  const handleSaveHdJpg = async () => {
     try {
       const files = ensureReadyFilesSync();
+      const nativeRes = await tryNativeSaveFile(files.jpgFile, files.jpgFilename);
+      if (nativeRes.saved) {
+        setJpgSavedSuccess(true);
+        setStatusToast(`✅ HD A4 تصویر فون میموری میں محفوظ ہو گئی!\nفولڈر: ${nativeRes.path}`);
+        window.setTimeout(() => setJpgSavedSuccess(false), 3500);
+        window.setTimeout(() => setStatusToast(''), 6000);
+        return;
+      }
+
       triggerFileDownload(files.jpgUrl, files.jpgFilename);
       setJpgSavedSuccess(true);
       setStatusToast(
-        '✅ HD A4 تصویر (JPG) تیار ہو گئی! اگر فون گیلری میں خودکار سیو نہ ہو تو نیچے تصویر کو دبا کر رکھیں (Save image) یا "واٹس ایپ تصویر" سے شیئر کریں۔'
+        '✅ HD A4 تصویر (JPG) ڈاؤنلوڈ شروع ہو گئی! اگر خودکار محفوظ نہ ہو تو نیچے تصویر پر انگلی دبا کر Save Image کریں یا "واٹس ایپ تصویر" سے شیئر کریں۔'
       );
       window.setTimeout(() => setJpgSavedSuccess(false), 3500);
       window.setTimeout(() => setStatusToast(''), 6500);
@@ -1420,14 +1529,23 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
     }
   };
 
-  // 2. Save A4 PDF File (Works offline & online)
-  const handleSaveA4PDF = () => {
+  // 2. Save A4 PDF File (Native APK Filesystem + Web Download + Share Fallback)
+  const handleSaveA4PDF = async () => {
     try {
       const files = ensureReadyFilesSync();
+      const nativeRes = await tryNativeSaveFile(files.pdfFile, files.pdfFilename);
+      if (nativeRes.saved) {
+        setDownloadSuccess(true);
+        setStatusToast(`✅ A4 PDF بل فون میموری میں محفوظ ہو گیا!\nفولڈر: ${nativeRes.path}`);
+        window.setTimeout(() => setDownloadSuccess(false), 3500);
+        window.setTimeout(() => setStatusToast(''), 6000);
+        return;
+      }
+
       triggerFileDownload(files.pdfUrl, files.pdfFilename);
       setDownloadSuccess(true);
       setStatusToast(
-        '✅ A4 PDF بل تیار ہو گیا! اگر فون میں خودکار محفوظ نہ ہو تو نیچے "PDF شیئر" یا "JPG محفوظ (HD)" استعمال کریں۔'
+        '✅ A4 PDF بل ڈاؤنلوڈ شروع ہو گیا! اگر فون میں خودکار محفوظ نہ ہو تو "PDF شیئر کریں" یا نیچے HD A4 تصویر کو دبا کر Save کریں۔'
       );
       window.setTimeout(() => setDownloadSuccess(false), 3500);
       window.setTimeout(() => setStatusToast(''), 6500);
@@ -1438,7 +1556,7 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
     }
   };
 
-  // 3. Share REAL FILE (HD A4 JPG or A4 PDF) Synchronously inside User Gesture!
+  // 3. Share REAL FILE (HD A4 JPG or A4 PDF) via Native Capacitor Share OR Synchronous Web Share!
   const handleShareFile = async (kind: 'jpg' | 'pdf') => {
     try {
       const files = ensureReadyFilesSync();
@@ -1446,8 +1564,19 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
       const targetUrl = kind === 'jpg' ? files.jpgUrl : files.pdfUrl;
       const targetFilename = kind === 'jpg' ? files.jpgFilename : files.pdfFilename;
       const label = kind === 'jpg' ? 'HD A4 تصویر (JPG)' : 'A4 PDF بل';
+      const title = `Bill #${bill.billNo} - ${profile.shopName}`;
 
-      // Call navigator.share IMMEDIATELY (no await before it!) so Android never drops file sharing!
+      // Native APK path (bypasses all WebView restrictions offline & online!)
+      if (getCapRuntime()?.Plugins?.Share) {
+        const sharedNatively = await tryNativeShareFile(targetFile, targetFilename, title);
+        if (sharedNatively) {
+          setStatusToast(`✅ ${label} شیئر مینو میں بھیج دیا گیا!`);
+          window.setTimeout(() => setStatusToast(''), 4000);
+          return;
+        }
+      }
+
+      // Call navigator.share IMMEDIATELY (no await before it!) so Android Chrome never drops file sharing!
       if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
         const supportsFiles =
           !navigator.canShare || navigator.canShare({ files: [targetFile] });
@@ -1455,7 +1584,7 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
           try {
             await navigator.share({
               files: [targetFile],
-              title: `بل رسید #${bill.billNo} - ${profile.shopName}`,
+              title,
             });
             setStatusToast(`✅ ${label} واٹس ایپ / فون میموری پر شیئر کر دیا گیا!`);
             window.setTimeout(() => setStatusToast(''), 4000);
@@ -1465,7 +1594,7 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
               setStatusToast('');
               return;
             }
-            console.warn('File share rejected, trying download fallback:', err);
+            console.warn('File share rejected, trying fallback:', err);
           }
         }
       }
@@ -1480,7 +1609,7 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
         try {
           await navigator.share({
             files: [files.jpgFile],
-            title: `بل رسید #${bill.billNo} - ${profile.shopName}`,
+            title,
           });
           setStatusToast('✅ HD A4 تصویر (JPG) شیئر کر دی گئی!');
           window.setTimeout(() => setStatusToast(''), 4000);
@@ -1490,10 +1619,10 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
         }
       }
 
-      // Last-resort fallback: download the real file (JPG/PDF) directly — do NOT dump plain text!
+      // Last-resort fallback: download the real file directly
       triggerFileDownload(targetUrl, targetFilename);
       setStatusToast(
-        `✅ ${label} ڈاؤن لوڈ ہو گیا! اب نیچے تصویر پر انگلی دبا کر Save / Share بھی کر سکتے ہیں یا واٹس ایپ میں فائل منسلک کریں۔`
+        `✅ ${label} تیار ہے! اگر ڈاؤنلوڈ یا شیئر خودکار نہ کھلے تو نیچے موجود HD A4 تصویر کو انگلی سے دبا کر Save Image / Share کریں۔`
       );
       window.setTimeout(() => setStatusToast(''), 6000);
     } catch (err) {
@@ -1515,7 +1644,7 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
             {/* 1. Save HD A4 JPG */}
             <button
               type="button"
-              onClick={handleSaveHdJpg}
+              onClick={() => void handleSaveHdJpg()}
               disabled={isGenerating && !isReady}
               className="py-2.5 px-2 bg-gradient-to-l from-[#042f24] to-[#065f46] hover:brightness-110 active:scale-95 disabled:bg-gray-400 text-[#ffd700] font-black text-xs rounded-xl shadow flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation whitespace-nowrap"
               title="HD A4 تصویر (JPG) محفوظ کریں"
@@ -1550,7 +1679,7 @@ export const BillPrintModal: React.FC<Props> = ({ isOpen, onClose, bill, shopPro
             {/* 3. Save A4 PDF */}
             <button
               type="button"
-              onClick={handleSaveA4PDF}
+              onClick={() => void handleSaveA4PDF()}
               disabled={isGenerating && !isReady}
               className="col-span-2 py-2 px-2 bg-[#8e24aa] hover:bg-[#7b1fa2] active:scale-95 disabled:bg-gray-400 text-white font-black text-[11.5px] rounded-xl shadow flex items-center justify-center gap-1 cursor-pointer touch-manipulation whitespace-nowrap"
               title="A4 سائز PDF بل محفوظ کریں"
