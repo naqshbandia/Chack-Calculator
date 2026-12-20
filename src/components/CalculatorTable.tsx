@@ -410,24 +410,22 @@ export const CalculatorTable: React.FC<Props> = ({
         })}
       </div>
 
-      {/* Quick Start Calculator Keypad Bar */}
-      <div
-        className={`flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl border text-[11px] font-medium ${
+      {/* Clean Section Heading: Sizes 18 to 12 */}
+      <button
+        type="button"
+        onClick={() => openKeypadAt(0)}
+        className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl border text-xs sm:text-sm font-black transition active:scale-[0.99] cursor-pointer touch-manipulation ${
           isDark
-            ? 'bg-emerald-950/60 border-emerald-500/30 text-emerald-200'
-            : 'bg-emerald-50 border-emerald-300 text-emerald-900'
+            ? 'bg-emerald-950/70 border-emerald-500/35 text-[#00ffcc]'
+            : 'bg-emerald-50 border-emerald-300 text-emerald-950 shadow-sm'
         }`}
       >
-        <span>تعداد یا ریٹ باکس دبا کر کیلکولیٹر کی پیڈ سے حساب اور تیر (↓) سے خانہ بدلیں</span>
-        <button
-          type="button"
-          onClick={() => openKeypadAt(0)}
-          className="px-2.5 py-1 bg-[#ffd700] text-black font-bold rounded-lg text-[10.5px] flex items-center gap-1 shadow active:scale-95 cursor-pointer touch-manipulation shrink-0"
-        >
+        <span>18 سے 12 تک کا حساب</span>
+        <span className="px-2 py-0.5 bg-[#ffd700] text-black font-black rounded-lg text-[10.5px] inline-flex items-center gap-1 shadow-sm shrink-0">
           <ArrowDown className="w-3 h-3" />
-          <span>شروع (سائز 18)</span>
-        </button>
-      </div>
+          <span>سائز 18</span>
+        </span>
+      </button>
 
       {/* ==================== UNIFIED SINGLE TABLE (SIZES 18 TO 5) ==================== */}
       <div
@@ -485,140 +483,134 @@ export const CalculatorTable: React.FC<Props> = ({
                     : 'bg-gradient-to-r from-indigo-100 via-blue-100 to-indigo-100 text-slate-900'
                 }`}
               >
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between px-1 text-[10px] font-bold">
-                    <span className={isDark ? 'text-sky-300' : 'text-indigo-900'}>
-                      💠 ریٹ اور حساب (سائز 18 تا 12)
+                <div className="grid grid-cols-5 gap-1 sm:gap-1.5 text-center items-end">
+                  {/* 1 (Right). Fotwari Rate Input */}
+                  <div className="flex flex-col items-center gap-1 min-w-0">
+                    <span
+                      className={`text-[9.5px] sm:text-[10.5px] font-bold leading-tight whitespace-nowrap ${
+                        isDark ? 'text-sky-200' : 'text-indigo-950'
+                      }`}
+                    >
+                      فٹواری ریٹ
                     </span>
-                    <span className={isDark ? 'text-sky-200/80' : 'text-indigo-700'}>
-                      نیچے سائز 11 تا 5 جاری ہے ↓
-                    </span>
+                    <button
+                      ref={(el) => {
+                        fieldRefs.current[upperRateStartIdx] = el;
+                      }}
+                      type="button"
+                      onClick={() => openKeypadAt(upperRateStartIdx)}
+                      className={`w-full h-9 px-0.5 text-center rounded-xl border-2 outline-none font-mono text-xs sm:text-sm transition cursor-pointer touch-manipulation flex items-center justify-center shadow-sm ${
+                        fRateUpperNum > 0 ? 'font-bold text-black' : 'font-medium text-gray-400'
+                      } ${
+                        activeNavIdx === upperRateStartIdx
+                          ? 'border-indigo-700 ring-2 ring-[#ffd700] bg-amber-50'
+                          : 'border-indigo-400 bg-white'
+                      }`}
+                    >
+                      {fotwariRateUpper && fotwariRateUpper !== '0' ? fotwariRateUpper : '0'}
+                    </button>
                   </div>
 
-                  <div className="grid grid-cols-5 gap-1 sm:gap-1.5 text-center items-stretch">
-                    {/* 1 (Right). Fotwari Rate Input */}
-                    <div
-                      className={`rounded-xl px-1 py-1.5 flex flex-col justify-between border ${
-                        isDark ? 'bg-white/10 border-sky-400/35' : 'bg-white border-indigo-300'
+                  {/* 2 (Right). Hundred Rate Input */}
+                  <div className="flex flex-col items-center gap-1 min-w-0">
+                    <span
+                      className={`text-[9.5px] sm:text-[10.5px] font-bold leading-tight whitespace-nowrap ${
+                        isDark ? 'text-sky-200' : 'text-indigo-950'
                       }`}
                     >
-                      <span
-                        className={`text-[9px] sm:text-[10px] font-semibold leading-tight whitespace-nowrap ${
-                          isDark ? 'text-sky-100' : 'text-indigo-950'
-                        }`}
-                      >
-                        فٹواری ریٹ
-                      </span>
-                      <button
-                        ref={(el) => {
-                          fieldRefs.current[upperRateStartIdx] = el;
-                        }}
-                        type="button"
-                        onClick={() => openKeypadAt(upperRateStartIdx)}
-                        className={`w-full mt-1 py-1 px-0.5 text-center rounded-lg border outline-none font-mono text-xs sm:text-sm transition cursor-pointer touch-manipulation ${
-                          fRateUpperNum > 0 ? 'font-bold text-black' : 'font-medium text-gray-400'
-                        } ${
-                          activeNavIdx === upperRateStartIdx
-                            ? 'border-indigo-700 ring-2 ring-[#ffd700] bg-amber-50'
-                            : 'border-indigo-400 bg-white'
-                        }`}
-                      >
-                        {fotwariRateUpper && fotwariRateUpper !== '0' ? fotwariRateUpper : '0'}
-                      </button>
-                    </div>
-
-                    {/* 2 (Right). Hundred Rate Input */}
-                    <div
-                      className={`rounded-xl px-1 py-1.5 flex flex-col justify-between border ${
-                        isDark ? 'bg-white/10 border-sky-400/35' : 'bg-white border-indigo-300'
+                      سینکڑے ریٹ
+                    </span>
+                    <button
+                      ref={(el) => {
+                        fieldRefs.current[upperRateStartIdx + 1] = el;
+                      }}
+                      type="button"
+                      onClick={() => openKeypadAt(upperRateStartIdx + 1)}
+                      className={`w-full h-9 px-0.5 text-center rounded-xl border-2 outline-none font-mono text-xs sm:text-sm transition cursor-pointer touch-manipulation flex items-center justify-center shadow-sm ${
+                        hRateUpperNum > 0 ? 'font-bold text-black' : 'font-medium text-gray-400'
+                      } ${
+                        activeNavIdx === upperRateStartIdx + 1
+                          ? 'border-indigo-700 ring-2 ring-[#ffd700] bg-amber-50'
+                          : 'border-indigo-400 bg-white'
                       }`}
                     >
-                      <span
-                        className={`text-[9px] sm:text-[10px] font-semibold leading-tight whitespace-nowrap ${
-                          isDark ? 'text-sky-100' : 'text-indigo-950'
-                        }`}
-                      >
-                        سینکڑے ریٹ
-                      </span>
-                      <button
-                        ref={(el) => {
-                          fieldRefs.current[upperRateStartIdx + 1] = el;
-                        }}
-                        type="button"
-                        onClick={() => openKeypadAt(upperRateStartIdx + 1)}
-                        className={`w-full mt-1 py-1 px-0.5 text-center rounded-lg border outline-none font-mono text-xs sm:text-sm transition cursor-pointer touch-manipulation ${
-                          hRateUpperNum > 0 ? 'font-bold text-black' : 'font-medium text-gray-400'
-                        } ${
-                          activeNavIdx === upperRateStartIdx + 1
-                            ? 'border-indigo-700 ring-2 ring-[#ffd700] bg-amber-50'
-                            : 'border-indigo-400 bg-white'
-                        }`}
-                      >
-                        {hundredRateUpper && hundredRateUpper !== '0' ? hundredRateUpper : '0'}
-                      </button>
-                    </div>
+                      {hundredRateUpper && hundredRateUpper !== '0' ? hundredRateUpper : '0'}
+                    </button>
+                  </div>
 
-                    {/* 3 (Left). Total Fotwari */}
-                    <div
-                      className={`rounded-xl px-1 py-1.5 flex flex-col justify-between border ${
-                        isDark ? 'bg-sky-950/70 border-sky-400/30' : 'bg-white/90 border-indigo-300'
+                  {/* 3 (Left). Total Fotwari */}
+                  <div className="flex flex-col items-center gap-1 min-w-0">
+                    <span
+                      className={`text-[9.5px] sm:text-[10.5px] font-bold leading-tight whitespace-nowrap ${
+                        isDark ? 'text-sky-300' : 'text-indigo-900'
                       }`}
                     >
-                      <span
-                        className={`text-[9px] sm:text-[10px] font-semibold leading-tight whitespace-nowrap ${
-                          isDark ? 'text-sky-300' : 'text-indigo-900'
-                        }`}
-                      >
-                        ٹوٹل فٹواری
-                      </span>
-                      <span
-                        className={`font-mono font-semibold text-xs sm:text-sm mt-1 truncate ${
-                          isDark ? 'text-cyan-300' : 'text-blue-800'
-                        }`}
-                      >
-                        {upperTotal.toLocaleString()}
-                      </span>
-                    </div>
-
-                    {/* 4 (Left). Total Hundred */}
+                      ٹوٹل فٹواری
+                    </span>
                     <div
-                      className={`rounded-xl px-1 py-1.5 flex flex-col justify-between border ${
-                        isDark ? 'bg-sky-950/70 border-sky-400/30' : 'bg-white/90 border-indigo-300'
-                      }`}
-                    >
-                      <span
-                        className={`text-[9px] sm:text-[10px] font-semibold leading-tight whitespace-nowrap ${
-                          isDark ? 'text-sky-300' : 'text-indigo-900'
-                        }`}
-                      >
-                        ٹوٹل سینکڑے
-                      </span>
-                      <span
-                        className={`font-mono font-semibold text-xs sm:text-sm mt-1 truncate ${
-                          isDark ? 'text-amber-300' : 'text-indigo-700'
-                        }`}
-                      >
-                        {upperHundred.toFixed(2)}
-                      </span>
-                    </div>
-
-                    {/* 5 (Far Left End). Total Rupees */}
-                    <div
-                      className={`rounded-xl px-1 py-1.5 flex flex-col justify-between border ${
+                      className={`w-full h-9 px-0.5 rounded-xl border flex items-center justify-center font-mono font-bold text-xs sm:text-sm truncate shadow-sm ${
                         isDark
-                          ? 'bg-blue-700/80 border-amber-300/60'
-                          : 'bg-indigo-900 border-indigo-950 text-white'
+                          ? 'bg-sky-950/70 border-sky-400/35 text-cyan-300'
+                          : 'bg-white border-indigo-300 text-blue-800'
                       }`}
                     >
-                      <span className="text-[9px] sm:text-[10px] font-semibold leading-tight whitespace-nowrap text-amber-300">
-                        کل رقم
-                      </span>
-                      <span className="font-mono font-bold text-xs sm:text-sm mt-1 truncate text-white">
-                        {upperSectionTotalAmount.toLocaleString('en-US', { maximumFractionDigits: 2 })}
-                      </span>
+                      {upperTotal.toLocaleString()}
+                    </div>
+                  </div>
+
+                  {/* 4 (Left). Total Hundred */}
+                  <div className="flex flex-col items-center gap-1 min-w-0">
+                    <span
+                      className={`text-[9.5px] sm:text-[10.5px] font-bold leading-tight whitespace-nowrap ${
+                        isDark ? 'text-sky-300' : 'text-indigo-900'
+                      }`}
+                    >
+                      ٹوٹل سینکڑے
+                    </span>
+                    <div
+                      className={`w-full h-9 px-0.5 rounded-xl border flex items-center justify-center font-mono font-bold text-xs sm:text-sm truncate shadow-sm ${
+                        isDark
+                          ? 'bg-sky-950/70 border-sky-400/35 text-amber-300'
+                          : 'bg-white border-indigo-300 text-indigo-700'
+                      }`}
+                    >
+                      {upperHundred.toFixed(2)}
+                    </div>
+                  </div>
+
+                  {/* 5 (Far Left End). Total Rupees */}
+                  <div className="flex flex-col items-center gap-1 min-w-0">
+                    <span
+                      className={`text-[9.5px] sm:text-[10.5px] font-bold leading-tight whitespace-nowrap ${
+                        isDark ? 'text-amber-300' : 'text-indigo-950'
+                      }`}
+                    >
+                      کل رقم
+                    </span>
+                    <div
+                      className={`w-full h-9 px-0.5 rounded-xl border flex items-center justify-center font-mono font-bold text-xs sm:text-sm truncate shadow-sm ${
+                        isDark
+                          ? 'bg-blue-700/85 border-amber-300/60 text-white'
+                          : 'bg-indigo-900 border-indigo-950 text-[#ffd700]'
+                      }`}
+                    >
+                      {upperSectionTotalAmount.toLocaleString('en-US', { maximumFractionDigits: 2 })}
                     </div>
                   </div>
                 </div>
+              </td>
+            </tr>
+
+            {/* Clean Section Heading Row: Sizes 11 to 5 */}
+            <tr
+              className={
+                isDark
+                  ? 'bg-amber-950/85 text-[#ffd700] border-t border-b border-[#ffd700]/45'
+                  : 'bg-amber-100 text-amber-950 border-t border-b border-amber-300'
+              }
+            >
+              <td colSpan={5} className="py-1.5 px-3 text-right text-xs font-black">
+                11 سے 5 تک کا حساب
               </td>
             </tr>
 
@@ -656,137 +648,118 @@ export const CalculatorTable: React.FC<Props> = ({
                     : 'bg-gradient-to-r from-purple-100 via-fuchsia-50 to-purple-100 text-slate-900'
                 }`}
               >
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between px-1 text-[10px] font-bold">
-                    <span className={isDark ? 'text-purple-300' : 'text-purple-900'}>
-                      💠 ریٹ اور حساب (سائز 11 تا 5)
+                <div className="grid grid-cols-5 gap-1 sm:gap-1.5 text-center items-end">
+                  {/* 1 (Right). Fotwari Rate Input */}
+                  <div className="flex flex-col items-center gap-1 min-w-0">
+                    <span
+                      className={`text-[9.5px] sm:text-[10.5px] font-bold leading-tight whitespace-nowrap ${
+                        isDark ? 'text-purple-200' : 'text-purple-950'
+                      }`}
+                    >
+                      فٹواری ریٹ
                     </span>
-                    <span className={isDark ? 'text-purple-200/80' : 'text-purple-700'}>
-                      فٹواری / سینکڑے خودکار
-                    </span>
+                    <button
+                      ref={(el) => {
+                        fieldRefs.current[lowerRateStartIdx] = el;
+                      }}
+                      type="button"
+                      onClick={() => openKeypadAt(lowerRateStartIdx)}
+                      className={`w-full h-9 px-0.5 text-center rounded-xl border-2 outline-none font-mono text-xs sm:text-sm transition cursor-pointer touch-manipulation flex items-center justify-center shadow-sm ${
+                        fRateLowerNum > 0 ? 'font-bold text-black' : 'font-medium text-gray-400'
+                      } ${
+                        activeNavIdx === lowerRateStartIdx
+                          ? 'border-purple-700 ring-2 ring-[#ffd700] bg-amber-50'
+                          : 'border-purple-400 bg-white'
+                      }`}
+                    >
+                      {fotwariRateLower && fotwariRateLower !== '0' ? fotwariRateLower : '0'}
+                    </button>
                   </div>
 
-                  <div className="grid grid-cols-5 gap-1 sm:gap-1.5 text-center items-stretch">
-                    {/* 1 (Right). Fotwari Rate Input */}
-                    <div
-                      className={`rounded-xl px-1 py-1.5 flex flex-col justify-between border ${
-                        isDark ? 'bg-white/10 border-purple-400/35' : 'bg-white border-purple-300'
+                  {/* 2 (Right). Hundred Rate Input */}
+                  <div className="flex flex-col items-center gap-1 min-w-0">
+                    <span
+                      className={`text-[9.5px] sm:text-[10.5px] font-bold leading-tight whitespace-nowrap ${
+                        isDark ? 'text-purple-200' : 'text-purple-950'
                       }`}
                     >
-                      <span
-                        className={`text-[9px] sm:text-[10px] font-semibold leading-tight whitespace-nowrap ${
-                          isDark ? 'text-purple-100' : 'text-purple-950'
-                        }`}
-                      >
-                        فٹواری ریٹ
-                      </span>
-                      <button
-                        ref={(el) => {
-                          fieldRefs.current[lowerRateStartIdx] = el;
-                        }}
-                        type="button"
-                        onClick={() => openKeypadAt(lowerRateStartIdx)}
-                        className={`w-full mt-1 py-1 px-0.5 text-center rounded-lg border outline-none font-mono text-xs sm:text-sm transition cursor-pointer touch-manipulation ${
-                          fRateLowerNum > 0 ? 'font-bold text-black' : 'font-medium text-gray-400'
-                        } ${
-                          activeNavIdx === lowerRateStartIdx
-                            ? 'border-purple-700 ring-2 ring-[#ffd700] bg-amber-50'
-                            : 'border-purple-400 bg-white'
-                        }`}
-                      >
-                        {fotwariRateLower && fotwariRateLower !== '0' ? fotwariRateLower : '0'}
-                      </button>
-                    </div>
-
-                    {/* 2 (Right). Hundred Rate Input */}
-                    <div
-                      className={`rounded-xl px-1 py-1.5 flex flex-col justify-between border ${
-                        isDark ? 'bg-white/10 border-purple-400/35' : 'bg-white border-purple-300'
+                      سینکڑے ریٹ
+                    </span>
+                    <button
+                      ref={(el) => {
+                        fieldRefs.current[lowerRateStartIdx + 1] = el;
+                      }}
+                      type="button"
+                      onClick={() => openKeypadAt(lowerRateStartIdx + 1)}
+                      className={`w-full h-9 px-0.5 text-center rounded-xl border-2 outline-none font-mono text-xs sm:text-sm transition cursor-pointer touch-manipulation flex items-center justify-center shadow-sm ${
+                        hRateLowerNum > 0 ? 'font-bold text-black' : 'font-medium text-gray-400'
+                      } ${
+                        activeNavIdx === lowerRateStartIdx + 1
+                          ? 'border-purple-700 ring-2 ring-[#ffd700] bg-amber-50'
+                          : 'border-purple-400 bg-white'
                       }`}
                     >
-                      <span
-                        className={`text-[9px] sm:text-[10px] font-semibold leading-tight whitespace-nowrap ${
-                          isDark ? 'text-purple-100' : 'text-purple-950'
-                        }`}
-                      >
-                        سینکڑے ریٹ
-                      </span>
-                      <button
-                        ref={(el) => {
-                          fieldRefs.current[lowerRateStartIdx + 1] = el;
-                        }}
-                        type="button"
-                        onClick={() => openKeypadAt(lowerRateStartIdx + 1)}
-                        className={`w-full mt-1 py-1 px-0.5 text-center rounded-lg border outline-none font-mono text-xs sm:text-sm transition cursor-pointer touch-manipulation ${
-                          hRateLowerNum > 0 ? 'font-bold text-black' : 'font-medium text-gray-400'
-                        } ${
-                          activeNavIdx === lowerRateStartIdx + 1
-                            ? 'border-purple-700 ring-2 ring-[#ffd700] bg-amber-50'
-                            : 'border-purple-400 bg-white'
-                        }`}
-                      >
-                        {hundredRateLower && hundredRateLower !== '0' ? hundredRateLower : '0'}
-                      </button>
-                    </div>
+                      {hundredRateLower && hundredRateLower !== '0' ? hundredRateLower : '0'}
+                    </button>
+                  </div>
 
-                    {/* 3 (Left). Total Fotwari */}
-                    <div
-                      className={`rounded-xl px-1 py-1.5 flex flex-col justify-between border ${
-                        isDark ? 'bg-purple-950/70 border-purple-400/30' : 'bg-white/90 border-purple-300'
+                  {/* 3 (Left). Total Fotwari */}
+                  <div className="flex flex-col items-center gap-1 min-w-0">
+                    <span
+                      className={`text-[9.5px] sm:text-[10.5px] font-bold leading-tight whitespace-nowrap ${
+                        isDark ? 'text-purple-300' : 'text-purple-900'
                       }`}
                     >
-                      <span
-                        className={`text-[9px] sm:text-[10px] font-semibold leading-tight whitespace-nowrap ${
-                          isDark ? 'text-purple-300' : 'text-purple-900'
-                        }`}
-                      >
-                        ٹوٹل فٹواری
-                      </span>
-                      <span
-                        className={`font-mono font-semibold text-xs sm:text-sm mt-1 truncate ${
-                          isDark ? 'text-fuchsia-300' : 'text-purple-800'
-                        }`}
-                      >
-                        {lowerTotal.toLocaleString()}
-                      </span>
-                    </div>
-
-                    {/* 4 (Left). Total Hundred */}
+                      ٹوٹل فٹواری
+                    </span>
                     <div
-                      className={`rounded-xl px-1 py-1.5 flex flex-col justify-between border ${
-                        isDark ? 'bg-purple-950/70 border-purple-400/30' : 'bg-white/90 border-purple-300'
-                      }`}
-                    >
-                      <span
-                        className={`text-[9px] sm:text-[10px] font-semibold leading-tight whitespace-nowrap ${
-                          isDark ? 'text-purple-300' : 'text-purple-900'
-                        }`}
-                      >
-                        ٹوٹل سینکڑے
-                      </span>
-                      <span
-                        className={`font-mono font-semibold text-xs sm:text-sm mt-1 truncate ${
-                          isDark ? 'text-amber-300' : 'text-purple-700'
-                        }`}
-                      >
-                        {lowerHundred.toFixed(2)}
-                      </span>
-                    </div>
-
-                    {/* 5 (Far Left End). Total Rupees */}
-                    <div
-                      className={`rounded-xl px-1 py-1.5 flex flex-col justify-between border ${
+                      className={`w-full h-9 px-0.5 rounded-xl border flex items-center justify-center font-mono font-bold text-xs sm:text-sm truncate shadow-sm ${
                         isDark
-                          ? 'bg-purple-700/80 border-amber-300/60'
-                          : 'bg-purple-900 border-purple-950 text-white'
+                          ? 'bg-purple-950/70 border-purple-400/35 text-fuchsia-300'
+                          : 'bg-white border-purple-300 text-purple-800'
                       }`}
                     >
-                      <span className="text-[9px] sm:text-[10px] font-semibold leading-tight whitespace-nowrap text-amber-300">
-                        کل رقم
-                      </span>
-                      <span className="font-mono font-bold text-xs sm:text-sm mt-1 truncate text-white">
-                        {lowerSectionTotalAmount.toLocaleString('en-US', { maximumFractionDigits: 2 })}
-                      </span>
+                      {lowerTotal.toLocaleString()}
+                    </div>
+                  </div>
+
+                  {/* 4 (Left). Total Hundred */}
+                  <div className="flex flex-col items-center gap-1 min-w-0">
+                    <span
+                      className={`text-[9.5px] sm:text-[10.5px] font-bold leading-tight whitespace-nowrap ${
+                        isDark ? 'text-purple-300' : 'text-purple-900'
+                      }`}
+                    >
+                      ٹوٹل سینکڑے
+                    </span>
+                    <div
+                      className={`w-full h-9 px-0.5 rounded-xl border flex items-center justify-center font-mono font-bold text-xs sm:text-sm truncate shadow-sm ${
+                        isDark
+                          ? 'bg-purple-950/70 border-purple-400/35 text-amber-300'
+                          : 'bg-white border-purple-300 text-purple-700'
+                      }`}
+                    >
+                      {lowerHundred.toFixed(2)}
+                    </div>
+                  </div>
+
+                  {/* 5 (Far Left End). Total Rupees */}
+                  <div className="flex flex-col items-center gap-1 min-w-0">
+                    <span
+                      className={`text-[9.5px] sm:text-[10.5px] font-bold leading-tight whitespace-nowrap ${
+                        isDark ? 'text-amber-300' : 'text-purple-950'
+                      }`}
+                    >
+                      کل رقم
+                    </span>
+                    <div
+                      className={`w-full h-9 px-0.5 rounded-xl border flex items-center justify-center font-mono font-bold text-xs sm:text-sm truncate shadow-sm ${
+                        isDark
+                          ? 'bg-purple-700/85 border-amber-300/60 text-white'
+                          : 'bg-purple-900 border-purple-950 text-[#ffd700]'
+                      }`}
+                    >
+                      {lowerSectionTotalAmount.toLocaleString('en-US', { maximumFractionDigits: 2 })}
                     </div>
                   </div>
                 </div>
