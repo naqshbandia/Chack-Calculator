@@ -1,4 +1,4 @@
-const ADMIN_CACHE_NAME = 'abuhamad-admin-pwa-v7';
+const ADMIN_CACHE_NAME = 'abuhamad-admin-pwa-v8';
 const ADMIN_PRECACHE_URLS = [
   './admin.html',
   './admin-manifest.webmanifest?v=5',
@@ -66,18 +66,24 @@ self.addEventListener('fetch', (event) => {
             if (url.pathname.endsWith('/firebase-applet-config.json')) {
               const copy = res.clone();
               caches.open(ADMIN_CACHE_NAME).then((c) => c.put(request, copy)).catch(() => undefined);
-            } else {
-              const textCopy = res.clone();
-              const cacheCopy = res.clone();
-              textCopy
-                .text()
-                .then((html) => {
-                  if (isRealAdminHtml(html)) {
-                    caches.open(ADMIN_CACHE_NAME).then((c) => c.put(request, cacheCopy)).catch(() => undefined);
-                  }
-                })
-                .catch(() => undefined);
+              return res;
             }
+            const textCopy = res.clone();
+            const cacheCopy = res.clone();
+            return textCopy
+              .text()
+              .then((html) => {
+                if (isRealAdminHtml(html)) {
+                  caches.open(ADMIN_CACHE_NAME).then((c) => c.put(request, cacheCopy)).catch(() => undefined);
+                  return res;
+                }
+                // Server returned cold-start splash screen — serve cached real Admin Panel if available
+                return caches
+                  .match(request)
+                  .then((cached) => cached || caches.match('./admin.html'))
+                  .then((cached) => cached || res);
+              })
+              .catch(() => res);
           }
           return res;
         })
