@@ -958,13 +958,16 @@ function drawSingleLineWhatsAppFooterCanvas(): {
   };
 }
 
-function makeAsciiPdfFilename(billNo: string, customerName: string): string {
+function makeCustomerPdfFilename(billNo: string, customerName: string): string {
   const cleanNo = (billNo || '000000').replace(/[^A-Za-z0-9_-]+/g, '') || '000000';
-  const asciiName = (customerName || '')
-    .replace(/[^A-Za-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 18);
-  const base = asciiName ? `Bill_${cleanNo}_${asciiName}` : `Bill_${cleanNo}`;
+  // Preserve Urdu, Arabic, English, and numeric characters; strip only OS/filesystem-unsafe chars
+  const safeName = (customerName || '')
+    .replace(/[\u0000-\u001F\u007F<>:"/\\|?*#%&{}$!@'`+=;^]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[.\s_-]+|[.\s_-]+$/g, '')
+    .slice(0, 40)
+    .trim();
+  const base = safeName ? `${safeName} - ${cleanNo}` : `Bill - ${cleanNo}`;
   return `${base}.pdf`;
 }
 
@@ -1026,7 +1029,7 @@ export const BillPrintModal: React.FC<Props> = ({
     }
 
     const activeProfile = bill.shopProfile || shopProfile;
-    const key = `${bill.id}_${bill.billNo}_${activeProfile.shopName}_${bill.grandTotal}`;
+    const key = `${bill.id}_${bill.billNo}_${(bill.customerName || '').trim()}_${activeProfile.shopName}_${bill.grandTotal}`;
     if (buildKeyRef.current === key && pdfFileRef.current) {
       return;
     }
@@ -1084,7 +1087,7 @@ export const BillPrintModal: React.FC<Props> = ({
           pdf.link(marginX, placedFooterY, fW, fH, { url: DESIGNER_WHATSAPP_URL });
         }
 
-        const pdfFilename = makeAsciiPdfFilename(bill.billNo, bill.customerName);
+        const pdfFilename = makeCustomerPdfFilename(bill.billNo, bill.customerName);
         const pdfBlob = pdf.output('blob');
         const pdfFile = new File([pdfBlob], pdfFilename, { type: 'application/pdf' });
         let pdfUrl = '';
@@ -1231,7 +1234,7 @@ export const BillPrintModal: React.FC<Props> = ({
       pdf.addImage(footerInfo.dataUrl, 'JPEG', marginX, placedFooterY, fW, fH, undefined, 'FAST');
       pdf.link(marginX, placedFooterY, fW, fH, { url: DESIGNER_WHATSAPP_URL });
     }
-    const pdfFilename = makeAsciiPdfFilename(bill.billNo, bill.customerName);
+    const pdfFilename = makeCustomerPdfFilename(bill.billNo, bill.customerName);
     const pdfBlob = pdf.output('blob');
     const pdfFile = new File([pdfBlob], pdfFilename, { type: 'application/pdf' });
     let pdfUrl = '';
@@ -1286,15 +1289,16 @@ export const BillPrintModal: React.FC<Props> = ({
           window.setTimeout(() => setStatusToast(''), 6500);
           return;
         }
+        const shareTitle = `${bill.customerName?.trim() ? `${bill.customerName.trim()} - ` : ''}بل #${bill.billNo} - ${profile.shopName}`;
         const sharedRes = await shareBillFileNative(
           files.pdfFile,
           files.pdfFilename,
-          `Bill #${bill.billNo} - ${profile.shopName}`
+          shareTitle
         );
         if (sharedRes.shared) {
           onPdfSaved?.(bill.id);
           setDownloadSuccess(true);
-          setStatusToast('✅ A4 PDF بل شیئر/محفوظ مینو میں کھول دیا گیا!');
+          setStatusToast(`✅ "${files.pdfFilename}" شیئر/محفوظ مینو میں کھول دیا گیا!`);
           window.setTimeout(() => setDownloadSuccess(false), 3500);
           window.setTimeout(() => setStatusToast(''), 5000);
           return;
@@ -1313,7 +1317,7 @@ export const BillPrintModal: React.FC<Props> = ({
       }
       onPdfSaved?.(bill.id);
       setDownloadSuccess(true);
-      setStatusToast('✅ A4 PDF بل ڈاؤنلوڈ شروع ہو گیا!');
+      setStatusToast(`✅ "${files.pdfFilename}" ڈاؤنلوڈ شروع ہو گیا!`);
       window.setTimeout(() => setDownloadSuccess(false), 3500);
       window.setTimeout(() => setStatusToast(''), 5500);
     } catch (err) {
@@ -1327,7 +1331,7 @@ export const BillPrintModal: React.FC<Props> = ({
   const handleSharePDF = async () => {
     try {
       const files = ensureReadyPdfSync();
-      const title = `Bill #${bill.billNo} - ${profile.shopName}`;
+      const title = `${bill.customerName?.trim() ? `${bill.customerName.trim()} - ` : ''}بل #${bill.billNo} - ${profile.shopName}`;
 
       if (isNativeAndroidApp()) {
         const res = await shareBillFileNative(files.pdfFile, files.pdfFilename, title);

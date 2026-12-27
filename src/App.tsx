@@ -33,9 +33,9 @@ export default function App() {
   const [userPhone, setUserPhone] = useState('');
   const [isBlocked, setIsBlocked] = useState(false);
 
-  // Theme preference: 'auto' (follows system), 'dark', or 'light'
-  const [themePreference, setThemePreference] = useState<ThemePreference>('auto');
-  const [theme, setTheme] = useState<AppTheme>('dark');
+  // Theme preference: defaults to crisp pure-white 'light' mode
+  const [themePreference, setThemePreference] = useState<ThemePreference>('light');
+  const [theme, setTheme] = useState<AppTheme>('light');
 
   // Shop / Contractor Branding Profile
   const [shopProfile, setShopProfile] = useState<ShopProfile>(DEFAULT_SHOP_PROFILE);
@@ -87,21 +87,25 @@ export default function App() {
 
   // Resolve active theme ('dark' | 'light') from preference ('auto' | 'dark' | 'light')
   const applyResolvedTheme = (pref: ThemePreference) => {
-    let resolved: AppTheme = 'dark';
+    let resolved: AppTheme = 'light';
     if (pref === 'light' || pref === 'dark') {
       resolved = pref;
     } else if (typeof window !== 'undefined' && window.matchMedia) {
       resolved = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
     }
     setTheme(resolved);
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('dark', resolved === 'dark');
+    }
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', resolved === 'dark' ? '#0f3d2e' : '#ffffff');
+      metaTheme.setAttribute('content', resolved === 'dark' ? '#0f172a' : '#ffffff');
     }
   };
 
   const handleChangeThemePreference = (pref: ThemePreference) => {
     setThemePreference(pref);
+    localStorage.setItem('app_theme_pref_v2', pref);
     localStorage.setItem('app_theme_pref', pref);
     applyResolvedTheme(pref);
   };
@@ -133,12 +137,12 @@ export default function App() {
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
 
-    // Load saved theme preference (defaults to 'auto')
-    const savedPref = localStorage.getItem('app_theme_pref') as ThemePreference | null;
+    // Load saved theme preference (defaults to crisp pure-white 'light')
+    const savedPref = localStorage.getItem('app_theme_pref_v2') as ThemePreference | null;
     if (savedPref === 'auto' || savedPref === 'light' || savedPref === 'dark') {
       setThemePreference(savedPref);
     } else {
-      setThemePreference('auto');
+      setThemePreference('light');
     }
 
     const savedStatus = localStorage.getItem('appStatus') as AppStatus | null;
@@ -568,7 +572,11 @@ export default function App() {
         setEditingBillId(null);
         setCurrentPrintBill(updatedBill);
         setIsPrintModalOpen(true);
-        setToastMessage(`✅ بل #${updatedBill.billNo} اپڈیٹ کر کے محفوظ کر لیا گیا۔`);
+        setToastMessage(
+          updatedBill.customerName
+            ? `✅ "${updatedBill.customerName}" کا بل #${updatedBill.billNo} اپڈیٹ کر کے محفوظ کر لیا گیا۔`
+            : `✅ بل #${updatedBill.billNo} اپڈیٹ کر کے محفوظ کر لیا گیا۔`
+        );
         setTimeout(() => setToastMessage(''), 4000);
         return;
       }
@@ -587,7 +595,11 @@ export default function App() {
     setCurrentPrintBill(newBill);
     setIsPrintModalOpen(true);
 
-    setToastMessage(`✅ بل #${newBill.billNo} محفوظ ہو گیا — اب PDF محفوظ یا شیئر کریں۔`);
+    setToastMessage(
+      newBill.customerName
+        ? `✅ "${newBill.customerName}" کا بل #${newBill.billNo} محفوظ ہو گیا — اب PDF محفوظ یا شیئر کریں۔`
+        : `✅ بل #${newBill.billNo} محفوظ ہو گیا — اب PDF محفوظ یا شیئر کریں۔`
+    );
     setTimeout(() => setToastMessage(''), 4500);
   };
 
@@ -750,10 +762,10 @@ export default function App() {
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
       onTouchCancel={handleTouchEnd}
-      className={`min-h-screen p-2 sm:p-4 select-none transition-colors duration-300 relative w-full max-w-full overflow-x-clip ${
-        isDark 
-          ? 'bg-gradient-to-br from-[#0f3d2e] via-[#092218] to-[#04120d] text-white' 
-          : 'bg-slate-100 text-slate-900'
+      className={`min-h-screen p-2.5 sm:p-4 select-none transition-colors duration-200 relative w-full max-w-full overflow-x-clip ${
+        isDark
+          ? 'bg-slate-950 text-white'
+          : 'bg-white text-slate-900'
       }`}
     >
       {/* Native App Pull-to-Refresh Indicator */}
@@ -843,14 +855,22 @@ export default function App() {
         {status === 'unlocked' && (
           <div className="space-y-2.5">
             {editingBillId && (
-              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-sky-950/90 border border-sky-400 text-sky-100 text-xs font-bold shadow">
+              <div
+                className={`flex items-center justify-between gap-2 px-3 py-2 rounded-2xl border text-xs font-semibold ${
+                  isDark
+                    ? 'bg-slate-900 border-sky-500/60 text-sky-200'
+                    : 'bg-sky-50 border-sky-200 text-sky-900'
+                }`}
+              >
                 <span>
-                  ✏️ ترمیم موڈ: بل #{savedBills.find((b) => b.id === editingBillId)?.billNo || ''} — تبدیلی کر کے "بل محفوظ کریں" دبائیں
+                  ترمیم موڈ: بل #{savedBills.find((b) => b.id === editingBillId)?.billNo || ''} — تبدیلی کر کے "بل محفوظ کریں" دبائیں
                 </span>
                 <button
                   type="button"
                   onClick={() => setEditingBillId(null)}
-                  className="px-2 py-1 rounded-lg bg-sky-800 hover:bg-sky-700 text-[11px] font-black text-white shrink-0 cursor-pointer"
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer ${
+                    isDark ? 'bg-sky-700 text-white' : 'bg-sky-600 text-white hover:bg-sky-700'
+                  }`}
                 >
                   منسوخ
                 </button>
@@ -870,6 +890,7 @@ export default function App() {
               }
               shopProfile={shopProfile}
               onOpenShopSettings={() => setIsShopSettingsModalOpen(true)}
+              theme={theme}
             />
 
             {/* Interactive Calculator Table */}
@@ -895,23 +916,23 @@ export default function App() {
         )}
 
         {/* Footer */}
-        <footer className={`pt-3 pb-6 text-center text-xs space-y-1.5 no-print ${isDark ? 'text-gray-400' : 'text-slate-500'}`} dir="rtl">
-          <div className="flex items-center justify-center text-[10.5px] sm:text-[11px]">
+        <footer className={`pt-3 pb-6 text-center text-xs space-y-1.5 no-print ${isDark ? 'text-slate-400' : 'text-slate-500'}`} dir="rtl">
+          <div className="flex items-center justify-center text-[11px]">
             <a
               href="https://wa.me/923329106002?text=محترم%20ابوحماد%20گرافکس%20ڈیزائنر!%20مجھے%20کیلکولیٹر%20کے%20بارے%20میں%20رہنمائی%20%2F%20مشورہ%20چاہیے"
               target="_blank"
               rel="noopener noreferrer"
-              className={`hover:underline font-bold inline-flex items-center gap-1 whitespace-nowrap ${
-                isDark ? 'text-[#00ffcc]' : 'text-emerald-700'
+              className={`hover:underline font-semibold inline-flex items-center gap-1 whitespace-nowrap ${
+                isDark ? 'text-slate-200' : 'text-slate-700'
               }`}
             >
               <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-              <span>رہنمائی و واٹس ایپ رابطہ • ابوحماد گرافکس ڈیزائنر</span>
+              <span>رہنمائی و واٹس ایپ رابطہ · ابوحماد گرافکس ڈیزائنر</span>
             </a>
           </div>
           <div className="text-[11px] tracking-wide font-medium">
             سافٹ ویئر پرووائیڈر:{' '}
-            <span className={isDark ? 'text-[#ffd700] font-bold' : 'text-emerald-800 font-bold'}>
+            <span className={isDark ? 'text-white font-semibold' : 'text-slate-800 font-semibold'}>
               ابوحماد گرافکس ڈیزائنر
             </span>
           </div>

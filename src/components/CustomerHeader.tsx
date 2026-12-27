@@ -1,6 +1,6 @@
 import React from 'react';
 import { User, Phone } from 'lucide-react';
-import { ShopProfile } from '../types';
+import { AppTheme, ShopProfile } from '../types';
 
 interface Props {
   customerName: string;
@@ -10,6 +10,7 @@ interface Props {
   billNo: string;
   shopProfile: ShopProfile;
   onOpenShopSettings: () => void;
+  theme?: AppTheme;
 }
 
 export const CustomerHeader: React.FC<Props> = ({
@@ -17,23 +18,38 @@ export const CustomerHeader: React.FC<Props> = ({
   customerPhone,
   onCustomerNameChange,
   onCustomerPhoneChange,
+  theme = 'light',
 }) => {
+  const isDark = theme === 'dark';
+
   return (
     <div
-      className="bg-gradient-to-r from-[#ffd700] via-[#ffd700] to-[#b8860b] text-black p-2 rounded-2xl shadow-md mb-2 border border-white/60"
+      className={`rounded-2xl border p-2 transition-colors ${
+        isDark
+          ? 'bg-slate-900/90 border-slate-700'
+          : 'bg-white border-slate-200'
+      }`}
       dir="rtl"
     >
       {/* Clean Single Row: Customer Name & Mobile Number (Shop info, Bill #, Date & Time appear inside PDF & 3-line menu) */}
-      <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
+      <div className="grid grid-cols-2 gap-2">
         <div className="relative">
           <input
             type="text"
             value={customerName}
             onChange={(e) => onCustomerNameChange(e.target.value)}
             placeholder="کسٹمر کا نام"
-            className="w-full py-1.5 px-2.5 pl-7 text-xs sm:text-sm font-semibold bg-white/95 text-black rounded-xl border border-black/20 placeholder:text-gray-500 outline-none focus:ring-2 focus:ring-black shadow-inner"
+            className={`w-full h-10 px-3 pl-8 text-xs sm:text-sm font-semibold rounded-xl border outline-none transition ${
+              isDark
+                ? 'bg-slate-950 border-slate-700 text-white placeholder:text-slate-500 focus:border-slate-400'
+                : 'bg-[#F8FAFB] border-slate-200 text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-slate-400'
+            }`}
           />
-          <User className="w-3.5 h-3.5 text-gray-600 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <User
+            className={`w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${
+              isDark ? 'text-slate-500' : 'text-slate-400'
+            }`}
+          />
         </div>
 
         <div className="relative">
@@ -43,9 +59,17 @@ export const CustomerHeader: React.FC<Props> = ({
             onChange={(e) => onCustomerPhoneChange(e.target.value)}
             placeholder="موبائل نمبر"
             dir="ltr"
-            className="w-full py-1.5 px-2.5 pl-7 text-xs sm:text-sm font-semibold bg-white/95 text-black rounded-xl border border-black/20 placeholder:text-gray-500 outline-none focus:ring-2 focus:ring-black text-right font-mono shadow-inner"
+            className={`w-full h-10 px-3 pl-8 text-xs sm:text-sm font-semibold rounded-xl border outline-none transition text-right font-mono tabular-nums ${
+              isDark
+                ? 'bg-slate-950 border-slate-700 text-white placeholder:text-slate-500 focus:border-slate-400'
+                : 'bg-[#F8FAFB] border-slate-200 text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-slate-400'
+            }`}
           />
-          <Phone className="w-3.5 h-3.5 text-gray-600 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Phone
+            className={`w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${
+              isDark ? 'text-slate-500' : 'text-slate-400'
+            }`}
+          />
         </div>
       </div>
     </div>

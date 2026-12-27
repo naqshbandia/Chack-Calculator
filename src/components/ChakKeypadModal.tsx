@@ -1,36 +1,64 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { X, Calculator, ChevronDown, ChevronUp, Check, Delete } from 'lucide-react';
-import { evaluateChakExpression } from '../utils/calculator';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { X, ChevronDown, ChevronUp, Delete, ArrowLeft } from 'lucide-react';
+import { evaluateChakExpression, computeSectionSubtotal } from '../utils/calculator';
+import { AppTheme } from '../types';
 
 export interface KeypadTargetInfo {
   navIdx: number;
   totalCount: number;
   kind: 'qty' | 'rate';
-  badgeLabel: string; // e.g. "سائز: 18 فٹ" or "فٹواری ریٹ"
-  subtitleLabel: string; // e.g. "قطار 1 / 14 • کٹنگ: 10" or "ٹیبل 1 (18 تا 12)"
+  badgeLabel: string; // Active field title e.g. "سائز 18 فٹ · تعداد" or "فٹواری ریٹ (18 تا 12)"
+  subtitleLabel: string; // Quiet context e.g. "18 تا 12 · خانہ 1 / 14"
+  unitLabel: string; // e.g. "تعداد" or "روپے"
   initialValue: string;
+  // Live complete-row preview metadata
+  size?: number;
+  cut?: number;
+  rateRole?: 'fotwari' | 'hundred';
+  sectionTotal?: number;
+  sectionHundred?: number;
+  sectionRangeLabel?: string;
+  // Navigation labels
+  prevLabel?: string;
+  nextLabel?: string;
+  nextSectionLabel?: string;
+  nextSectionNavIdx?: number;
 }
 
 interface Props {
   isOpen: boolean;
   target: KeypadTargetInfo | null;
+  onLiveChange?: (navIdx: number, numericValue: string) => void;
   onCommitValue: (navIdx: number, numericValue: string) => void;
   onNavigate: (delta: number, currentCalculatedValue: string) => void;
+  onJumpTo?: (targetIdx: number, currentCalculatedValue: string) => void;
   onClose: () => void;
+  theme?: AppTheme;
 }
 
 export const ChakKeypadModal: React.FC<Props> = ({
   isOpen,
   target,
+  onLiveChange,
   onCommitValue,
   onNavigate,
+  onJumpTo,
   onClose,
+  theme = 'light',
 }) => {
   const [expression, setExpression] = useState('0');
+  const lastSyncedKeyRef = useRef<string | null>(null);
+  const isDark = theme === 'dark';
 
-  // Sync expression whenever target changes (e.g. clicking a cell or pressing ↓ / ↑)
+  // Sync expression ONLY when opening or switching to a different cell (never mid-expression on live preview updates)
   useEffect(() => {
-    if (!isOpen || !target) return;
+    if (!isOpen || !target) {
+      lastSyncedKeyRef.current = null;
+      return;
+    }
+    const syncKey = String(target.navIdx);
+    if (lastSyncedKeyRef.current === syncKey) return;
+    lastSyncedKeyRef.current = syncKey;
     const clean = (target.initialValue || '').trim();
     setExpression(clean && clean !== '0' ? clean : '0');
   }, [isOpen, target?.navIdx, target?.initialValue]);
@@ -42,6 +70,23 @@ export const ChakKeypadModal: React.FC<Props> = ({
       : Number.isInteger(evaluatedNumber)
       ? String(evaluatedNumber)
       : String(Number(evaluatedNumber.toFixed(2)));
+
+  const hasOperator = /[+\-×÷()]/.test(expression);
+
+  const pushLiveValue = useCallback(
+    (nextExpr: string) => {
+      if (!target || !onLiveChange) return;
+      const val = evaluateChakExpression(nextExpr);
+      const out =
+        val > 0
+          ? Number.isInteger(val)
+            ? String(val)
+            : String(Number(val.toFixed(2)))
+          : '';
+      onLiveChange(target.navIdx, out);
+    },
+    [target, onLiveChange]
+  );
 
   const commitAndClose = useCallback(() => {
     if (!target) return;
@@ -59,50 +104,61 @@ export const ChakKeypadModal: React.FC<Props> = ({
     [target, evaluatedNumber, formattedResult, onNavigate]
   );
 
-  const appendToken = useCallback((token: string) => {
-    setExpression((prev) => {
-      const operators = ['+', '-', '×', '÷'];
-      if (prev === '0') {
-        if (token === '.') return '0.';
-        if (operators.includes(token)) return '0' + token;
-        if (token === ')') return '0';
-        return token;
-      }
-      const lastChar = prev.slice(-1);
-      // Prevent duplicate adjacent operators (except '(')
-      if (operators.includes(token) && operators.includes(lastChar)) {
-        return prev.slice(0, -1) + token;
-      }
-      return prev + token;
-    });
-  }, []);
+  const handleJumpSection = useCallback(() => {
+    if (!target || target.nextSectionNavIdx === undefined) return;
+    const finalVal = evaluatedNumber > 0 ? formattedResult : '';
+    if (onJumpTo) {
+      onJumpTo(target.nextSectionNavIdx, finalVal);
+    } else {
+      onNavigate(target.nextSectionNavIdx - target.navIdx, finalVal);
+    }
+  }, [target, evaluatedNumber, formattedResult, onJumpTo, onNavigate]);
+
+  const appendToken = useCallback(
+    (token: string) => {
+      setExpression((prev) => {
+        const operators = ['+', '-', '×', '÷'];
+        let next = prev;
+        if (prev === '0') {
+          if (token === '.') next = '0.';
+          else if (token === '00') next = '0';
+          else if (operators.includes(token)) next = '0' + token;
+          else next = token;
+        } else {
+          const lastChar = prev.slice(-1);
+          if (operators.includes(token) && operators.includes(lastChar)) {
+            next = prev.slice(0, -1) + token;
+          } else {
+            next = prev + token;
+          }
+        }
+        pushLiveValue(next);
+        return next;
+      });
+    },
+    [pushLiveValue]
+  );
 
   const handleBackspace = useCallback(() => {
     setExpression((prev) => {
-      if (prev.length <= 1) return '0';
-      return prev.slice(0, -1);
+      const next = prev.length <= 1 ? '0' : prev.slice(0, -1);
+      pushLiveValue(next);
+      return next;
     });
-  }, []);
+  }, [pushLiveValue]);
 
   const handleClear = useCallback(() => {
     setExpression('0');
-  }, []);
+    pushLiveValue('0');
+  }, [pushLiveValue]);
 
   const handleEquals = useCallback(() => {
     const val = evaluateChakExpression(expression);
     const out =
       val === 0 ? '0' : Number.isInteger(val) ? String(val) : String(Number(val.toFixed(2)));
     setExpression(out);
-  }, [expression]);
-
-  const handleQuickAdjust = useCallback(
-    (delta: number) => {
-      const next = Math.max(0, Number((evaluatedNumber + delta).toFixed(2)));
-      const out = next === 0 ? '0' : Number.isInteger(next) ? String(next) : String(next);
-      setExpression(out);
-    },
-    [evaluatedNumber]
-  );
+    pushLiveValue(out);
+  }, [expression, pushLiveValue]);
 
   // Physical keyboard support for desktop & external keyboards
   useEffect(() => {
@@ -127,9 +183,6 @@ export const ChakKeypadModal: React.FC<Props> = ({
       } else if (e.key === '/') {
         e.preventDefault();
         appendToken('÷');
-      } else if (e.key === '(' || e.key === ')') {
-        e.preventDefault();
-        appendToken(e.key);
       } else if (e.key === 'Backspace') {
         e.preventDefault();
         handleBackspace();
@@ -169,234 +222,437 @@ export const ChakKeypadModal: React.FC<Props> = ({
   const isFirst = target.navIdx <= 0;
   const isLast = target.navIdx >= target.totalCount - 1;
 
+  // Live row math for quantity mode
+  const rowSize = target.size ?? 0;
+  const rowCut = target.cut ?? 0;
+  const liveRowFotwari = target.kind === 'qty' ? rowSize * rowCut * evaluatedNumber : 0;
+  const liveRowHundred = liveRowFotwari / 100;
+
+  // Live rate math for rate mode
+  const secTotal = target.sectionTotal ?? 0;
+  const secHundred = target.sectionHundred ?? 0;
+  const liveFotwariRate =
+    target.kind === 'rate'
+      ? target.rateRole === 'fotwari'
+        ? evaluatedNumber
+        : evaluatedNumber / 100
+      : 0;
+  const liveHundredRate =
+    target.kind === 'rate'
+      ? target.rateRole === 'hundred'
+        ? evaluatedNumber
+        : evaluatedNumber * 100
+      : 0;
+  const liveSectionAmount =
+    target.kind === 'rate'
+      ? computeSectionSubtotal(secTotal, secHundred, liveFotwariRate, liveHundredRate)
+      : 0;
+
+  const formatRatePreview = (n: number) => {
+    if (!isFinite(n) || n <= 0) return '0';
+    return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(2)));
+  };
+
+  const digitBtnClass = isDark
+    ? 'bg-slate-800 hover:bg-slate-700 text-white'
+    : 'bg-[#F6F8F9] hover:bg-[#ECEFF2] text-[#263238]';
+
+  const utilBtnClass = isDark
+    ? 'bg-slate-700 hover:bg-slate-600 text-slate-100'
+    : 'bg-[#E9EFF2] hover:bg-[#DCE4E9] text-[#263238]';
+
+  const opBtnClass = isDark
+    ? 'bg-slate-600 hover:bg-slate-500 text-white'
+    : 'bg-[#99ADB6] hover:bg-[#879CA6] text-white';
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/65 backdrop-blur-[2px] no-print"
-      onClick={onClose}
+      className="fixed inset-x-0 bottom-0 z-50 flex justify-center pointer-events-none no-print"
       dir="rtl"
     >
       <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md bg-gradient-to-b from-[#0b1320] via-[#0d1624] to-[#070d17] border-t-2 border-[#ffd700] rounded-t-3xl p-3.5 pb-4 text-white shadow-[0_-10px_40px_rgba(0,0,0,0.8)] space-y-2.5 animate-in slide-in-from-bottom-5 duration-200"
+        className={`pointer-events-auto w-full max-w-md rounded-t-[24px] px-3 pt-2 pb-3 shadow-[0_-10px_36px_rgba(15,23,42,0.16)] space-y-2 ${
+          isDark
+            ? 'bg-slate-900 text-white border-t border-slate-700'
+            : 'bg-white text-slate-900 border-t border-slate-200'
+        }`}
       >
-        {/* Drag / Top Header Bar */}
-        <div className="flex items-start justify-between gap-2">
-          {/* Close Button on Left (end in RTL) -> put Title right, Close left */}
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-[#f5c400] text-black flex items-center justify-center shadow shrink-0">
-              <Calculator className="w-5 h-5" />
-            </div>
-
-            <div className="min-w-0 space-y-1">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <h3 className="text-sm font-bold text-white">چک کیلکولیٹر کی پیڈ</h3>
-                <span className="px-2.5 py-0.5 rounded-full bg-emerald-500 text-black text-xs font-bold shadow-sm">
-                  {target.badgeLabel}
-                </span>
-              </div>
-              <div className="inline-flex items-center px-2 py-0.5 rounded-md bg-white/10 text-[11px] text-gray-200 font-medium">
-                {target.subtitleLabel}
-              </div>
-            </div>
+        {/* Subtle handle + Active Field Title */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0 flex-1 flex items-baseline gap-2">
+            <h3
+              className={`text-sm font-bold leading-tight truncate ${
+                isDark ? 'text-white' : 'text-slate-900'
+              }`}
+            >
+              {target.badgeLabel}
+            </h3>
+            <span
+              className={`text-[11px] font-medium truncate shrink-0 ${
+                isDark ? 'text-slate-400' : 'text-slate-500'
+              }`}
+            >
+              {target.subtitleLabel}
+            </span>
           </div>
 
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-gray-200 active:scale-95 transition cursor-pointer shrink-0"
-            title="بند کریں"
+            aria-label="بند کریں"
+            className={`w-8 h-8 rounded-full flex items-center justify-center transition active:scale-95 cursor-pointer shrink-0 ${
+              isDark
+                ? 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                : 'bg-slate-100 hover:bg-slate-200 text-slate-600'
+            }`}
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Display Screen (Formula + Result) */}
-        <div className="bg-black/80 border border-[#ffd700]/45 rounded-2xl px-3.5 py-2.5 space-y-1 shadow-inner">
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="text-gray-300 font-medium">حساب / فارمولا:</span>
-            <span
-              className="font-mono font-bold text-emerald-400 text-sm truncate max-w-[65%]"
-              dir="ltr"
+        {/* Complete Live Active Row Strip (shows Size, Cut, Qty, Fotwari, Hundred right above keypad) */}
+        {target.kind === 'qty' ? (
+          <div
+            className={`rounded-xl border overflow-hidden ${
+              isDark
+                ? 'border-slate-700 bg-slate-950'
+                : 'border-slate-200 bg-[#F8FAFB]'
+            }`}
+          >
+            <div
+              className={`grid grid-cols-5 text-center text-[10px] font-semibold py-1 border-b ${
+                isDark
+                  ? 'border-slate-800 text-slate-400 bg-slate-800/70'
+                  : 'border-slate-200 text-slate-500 bg-[#F3F6F8]'
+              }`}
             >
-              {expression}
-            </span>
+              <div>سائز</div>
+              <div>کٹنگ</div>
+              <div className="text-[#DF535B] font-bold">تعداد</div>
+              <div>فٹواری</div>
+              <div>سینکڑے</div>
+            </div>
+            <div className="grid grid-cols-5 text-center items-center py-1 px-1 gap-1 font-mono tabular-nums text-xs sm:text-sm">
+              <div className="font-bold">{rowSize}</div>
+              <div className={isDark ? 'text-slate-400' : 'text-slate-500'}>{rowCut}</div>
+              <div
+                className={`h-8 rounded-lg border flex items-center justify-center font-bold animate-active-cell px-0.5 truncate ${
+                  isDark ? 'bg-slate-900 text-white' : 'bg-white text-slate-900'
+                }`}
+                dir="ltr"
+              >
+                <span className="truncate">{formattedResult}</span>
+                <span className="inline-block w-[2px] h-4 bg-[#DF535B] rounded-full animate-caret-blink ml-0.5 shrink-0" />
+              </div>
+              <div
+                className={`font-bold truncate ${
+                  liveRowFotwari > 0
+                    ? isDark
+                      ? 'text-emerald-300'
+                      : 'text-slate-900'
+                    : isDark
+                    ? 'text-slate-600'
+                    : 'text-slate-400'
+                }`}
+              >
+                {liveRowFotwari.toLocaleString()}
+              </div>
+              <div
+                className={`font-semibold truncate ${
+                  liveRowHundred > 0
+                    ? isDark
+                      ? 'text-slate-200'
+                      : 'text-slate-700'
+                    : isDark
+                    ? 'text-slate-600'
+                    : 'text-slate-400'
+                }`}
+              >
+                {liveRowHundred.toFixed(2)}
+              </div>
+            </div>
           </div>
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs text-gray-200 font-semibold">
-              {target.kind === 'qty' ? 'نتیجہ (تعداد):' : 'نتیجہ (ریٹ):'}
+        ) : (
+          <div
+            className={`rounded-xl border overflow-hidden ${
+              isDark
+                ? 'border-slate-700 bg-slate-950'
+                : 'border-slate-200 bg-[#F8FAFB]'
+            }`}
+          >
+            <div
+              className={`grid grid-cols-5 text-center text-[10px] font-semibold py-1 border-b ${
+                isDark
+                  ? 'border-slate-800 text-slate-400 bg-slate-800/70'
+                  : 'border-slate-200 text-slate-500 bg-[#F3F6F8]'
+              }`}
+            >
+              <div className={target.rateRole === 'fotwari' ? 'text-[#DF535B] font-bold' : ''}>
+                فٹواری ریٹ
+              </div>
+              <div className={target.rateRole === 'hundred' ? 'text-[#DF535B] font-bold' : ''}>
+                سینکڑے ریٹ
+              </div>
+              <div>ٹوٹل فٹ</div>
+              <div>سینکڑے</div>
+              <div>کل رقم</div>
+            </div>
+            <div className="grid grid-cols-5 text-center items-center py-1 px-1 gap-1 font-mono tabular-nums text-[11px] sm:text-xs">
+              <div
+                className={`h-8 rounded-lg border flex items-center justify-center font-bold px-0.5 truncate ${
+                  target.rateRole === 'fotwari'
+                    ? isDark
+                      ? 'bg-slate-900 text-white animate-active-cell'
+                      : 'bg-white text-slate-900 animate-active-cell'
+                    : isDark
+                    ? 'border-slate-700 bg-slate-900/50 text-slate-300'
+                    : 'border-slate-200 bg-white text-slate-700'
+                }`}
+                dir="ltr"
+              >
+                <span className="truncate">{formatRatePreview(liveFotwariRate)}</span>
+                {target.rateRole === 'fotwari' && (
+                  <span className="inline-block w-[2px] h-3.5 bg-[#DF535B] rounded-full animate-caret-blink ml-0.5 shrink-0" />
+                )}
+              </div>
+              <div
+                className={`h-8 rounded-lg border flex items-center justify-center font-bold px-0.5 truncate ${
+                  target.rateRole === 'hundred'
+                    ? isDark
+                      ? 'bg-slate-900 text-white animate-active-cell'
+                      : 'bg-white text-slate-900 animate-active-cell'
+                    : isDark
+                    ? 'border-slate-700 bg-slate-900/50 text-slate-300'
+                    : 'border-slate-200 bg-white text-slate-700'
+                }`}
+                dir="ltr"
+              >
+                <span className="truncate">{formatRatePreview(liveHundredRate)}</span>
+                {target.rateRole === 'hundred' && (
+                  <span className="inline-block w-[2px] h-3.5 bg-[#DF535B] rounded-full animate-caret-blink ml-0.5 shrink-0" />
+                )}
+              </div>
+              <div className="font-semibold truncate">{secTotal.toLocaleString()}</div>
+              <div className="font-semibold truncate">{secHundred.toFixed(2)}</div>
+              <div
+                className={`h-8 rounded-lg flex items-center justify-center font-bold px-0.5 truncate ${
+                  isDark ? 'bg-emerald-600 text-white' : 'bg-slate-900 text-white'
+                }`}
+              >
+                {liveSectionAmount.toLocaleString('en-US', { maximumFractionDigits: 2 })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Clean White Input Display Box with Blinking Cursor (matching reference screenshot) */}
+        <div
+          className={`rounded-xl border px-3 py-1.5 transition-colors ${
+            isDark
+              ? 'bg-slate-950 border-slate-700 text-white'
+              : 'bg-white border-slate-200 text-slate-900'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2" dir="ltr">
+            <span
+              className={`text-[11px] font-semibold shrink-0 ${
+                isDark ? 'text-slate-400' : 'text-slate-500'
+              }`}
+              dir="rtl"
+            >
+              {target.unitLabel}
             </span>
-            <span className="font-mono font-bold text-2xl text-[#ffd700] tracking-wide" dir="ltr">
-              {formattedResult}
-            </span>
+            <div className="min-w-0 flex items-center justify-end gap-2">
+              {hasOperator && (
+                <span
+                  className={`text-xs font-mono truncate ${
+                    isDark ? 'text-slate-400' : 'text-slate-500'
+                  }`}
+                >
+                  {expression} =
+                </span>
+              )}
+              <div className="text-[22px] leading-tight font-bold font-mono tabular-nums tracking-tight flex items-center justify-end">
+                <span className="truncate">{hasOperator ? formattedResult : expression}</span>
+                <span className="inline-block w-[2.5px] h-5 bg-[#DF535B] rounded-full animate-caret-blink ml-0.5 shrink-0" />
+              </div>
+            </div>
           </div>
         </div>
 
-        {/* Quick Adjust Strip */}
-        <div className="flex items-center justify-between gap-1.5">
-          <span className="text-[11px] text-gray-300 font-medium shrink-0">فوری ایڈجسٹ:</span>
-          <div className="flex items-center gap-1 overflow-x-auto" dir="ltr">
-            {[5, 2, 1].map((n) => (
-              <button
-                key={`plus-${n}`}
-                type="button"
-                onClick={() => handleQuickAdjust(n)}
-                className="px-2.5 py-1 rounded-full bg-emerald-950/90 border border-emerald-500/60 text-emerald-300 font-mono font-semibold text-xs hover:bg-emerald-900 active:scale-95 cursor-pointer touch-manipulation"
-              >
-                +{n}
-              </button>
-            ))}
-            {[-1, -2, -4].map((n) => (
-              <button
-                key={`minus-${n}`}
-                type="button"
-                onClick={() => handleQuickAdjust(n)}
-                className="px-2.5 py-1 rounded-full bg-rose-950/90 border border-rose-500/60 text-rose-300 font-mono font-semibold text-xs hover:bg-rose-900 active:scale-95 cursor-pointer touch-manipulation"
-              >
-                {n}
-              </button>
-            ))}
-          </div>
-        </div>
+        {/* Primary Full-Width Save / Confirm Pill Button */}
+        <button
+          type="button"
+          onClick={commitAndClose}
+          className="w-full h-10 rounded-full bg-[#DF535B] hover:bg-[#CE444C] active:scale-[0.985] text-white font-bold text-sm tracking-wide shadow-sm transition cursor-pointer touch-manipulation flex items-center justify-center gap-2"
+        >
+          <span>
+            {target.kind === 'qty'
+              ? `محفوظ کریں · تعداد ${formattedResult}`
+              : `محفوظ کریں · ریٹ ${formattedResult}`}
+          </span>
+        </button>
 
-        {/* 4x5 Calculator Grid (dir="ltr" to match screenshot layout) */}
-        <div className="grid grid-cols-4 gap-1.5 font-mono" dir="ltr">
-          {/* Row 1 */}
+        {/* Exact 4x5 Clean Keypad Grid matching reference screenshot (tall + spanning 2 rows) */}
+        <div className="grid grid-cols-4 gap-1.5 font-mono select-none" dir="ltr">
+          {/* Row 1: C, ÷, ×, Backspace */}
           <button
             type="button"
-            onClick={() => appendToken('×')}
-            className="py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 active:scale-95 text-white font-bold text-lg shadow cursor-pointer touch-manipulation"
+            onClick={handleClear}
+            className={`h-11 rounded-xl text-lg font-medium active:scale-[0.96] transition cursor-pointer touch-manipulation ${utilBtnClass}`}
           >
-            ×
+            C
           </button>
           <button
             type="button"
             onClick={() => appendToken('÷')}
-            className="py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 active:scale-95 text-white font-bold text-lg shadow cursor-pointer touch-manipulation"
+            className={`h-11 rounded-xl text-xl font-normal active:scale-[0.96] transition cursor-pointer touch-manipulation ${utilBtnClass}`}
           >
             ÷
           </button>
           <button
             type="button"
+            onClick={() => appendToken('×')}
+            className={`h-11 rounded-xl text-xl font-normal active:scale-[0.96] transition cursor-pointer touch-manipulation ${utilBtnClass}`}
+          >
+            ×
+          </button>
+          <button
+            type="button"
             onClick={handleBackspace}
-            className="py-2.5 rounded-xl bg-slate-700 hover:bg-slate-600 active:scale-95 text-white font-bold text-base flex items-center justify-center shadow cursor-pointer touch-manipulation"
-            title="پیچھے مٹائیں"
+            aria-label="پیچھے مٹائیں"
+            className={`h-11 rounded-xl flex items-center justify-center active:scale-[0.96] transition cursor-pointer touch-manipulation ${utilBtnClass}`}
           >
             <Delete className="w-5 h-5" />
           </button>
-          <button
-            type="button"
-            onClick={handleClear}
-            className="py-2.5 rounded-xl bg-red-700 hover:bg-red-600 active:scale-95 text-white font-bold text-base shadow cursor-pointer touch-manipulation"
-          >
-            C
-          </button>
 
-          {/* Row 2 */}
+          {/* Row 2: 7, 8, 9, − */}
+          {['7', '8', '9'].map((d) => (
+            <button
+              key={d}
+              type="button"
+              onClick={() => appendToken(d)}
+              className={`h-11 rounded-xl text-xl font-medium active:scale-[0.96] transition cursor-pointer touch-manipulation tabular-nums ${digitBtnClass}`}
+            >
+              {d}
+            </button>
+          ))}
           <button
             type="button"
             onClick={() => appendToken('-')}
-            className="py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 active:scale-95 text-white font-bold text-xl shadow cursor-pointer touch-manipulation"
+            className={`h-11 rounded-xl text-2xl font-medium active:scale-[0.96] transition cursor-pointer touch-manipulation ${opBtnClass}`}
           >
-            -
+            −
           </button>
-          {['9', '8', '7'].map((d) => (
+
+          {/* Row 3: 4, 5, 6, + (tall spanning rows 3 & 4) */}
+          {['4', '5', '6'].map((d) => (
             <button
               key={d}
               type="button"
               onClick={() => appendToken(d)}
-              className="py-2.5 rounded-xl bg-[#1a2232] hover:bg-[#242f45] active:scale-95 text-white font-semibold text-lg border border-white/10 shadow cursor-pointer touch-manipulation"
+              className={`h-11 rounded-xl text-xl font-medium active:scale-[0.96] transition cursor-pointer touch-manipulation tabular-nums ${digitBtnClass}`}
             >
               {d}
             </button>
           ))}
-
-          {/* Row 3 */}
           <button
             type="button"
             onClick={() => appendToken('+')}
-            className="py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 active:scale-95 text-white font-bold text-xl shadow cursor-pointer touch-manipulation"
+            className={`row-span-2 rounded-xl text-3xl font-normal active:scale-[0.96] transition cursor-pointer touch-manipulation flex items-center justify-center ${opBtnClass}`}
           >
             +
           </button>
-          {['6', '5', '4'].map((d) => (
+
+          {/* Row 4: 1, 2, 3 (tall + continues on column 4) */}
+          {['1', '2', '3'].map((d) => (
             <button
               key={d}
               type="button"
               onClick={() => appendToken(d)}
-              className="py-2.5 rounded-xl bg-[#1a2232] hover:bg-[#242f45] active:scale-95 text-white font-semibold text-lg border border-white/10 shadow cursor-pointer touch-manipulation"
+              className={`h-11 rounded-xl text-xl font-medium active:scale-[0.96] transition cursor-pointer touch-manipulation tabular-nums ${digitBtnClass}`}
             >
               {d}
             </button>
           ))}
 
-          {/* Row 4 */}
+          {/* Row 5: 0, 00, ., = */}
+          <button
+            type="button"
+            onClick={() => appendToken('0')}
+            className={`h-11 rounded-xl text-xl font-medium active:scale-[0.96] transition cursor-pointer touch-manipulation tabular-nums ${digitBtnClass}`}
+          >
+            0
+          </button>
+          <button
+            type="button"
+            onClick={() => appendToken('00')}
+            className={`h-11 rounded-xl text-lg font-medium active:scale-[0.96] transition cursor-pointer touch-manipulation tabular-nums ${digitBtnClass}`}
+          >
+            00
+          </button>
+          <button
+            type="button"
+            onClick={() => appendToken('.')}
+            className={`h-11 rounded-xl text-2xl font-bold active:scale-[0.96] transition cursor-pointer touch-manipulation ${digitBtnClass}`}
+          >
+            .
+          </button>
           <button
             type="button"
             onClick={handleEquals}
-            className="py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-bold text-xl shadow cursor-pointer touch-manipulation"
+            className={`h-11 rounded-xl text-2xl font-medium active:scale-[0.96] transition cursor-pointer touch-manipulation ${utilBtnClass}`}
           >
             =
           </button>
-          {['3', '2', '1'].map((d) => (
-            <button
-              key={d}
-              type="button"
-              onClick={() => appendToken(d)}
-              className="py-2.5 rounded-xl bg-[#1a2232] hover:bg-[#242f45] active:scale-95 text-white font-semibold text-lg border border-white/10 shadow cursor-pointer touch-manipulation"
-            >
-              {d}
-            </button>
-          ))}
-
-          {/* Row 5 */}
-          {['(', ')', '.', '0'].map((d) => (
-            <button
-              key={d}
-              type="button"
-              onClick={() => appendToken(d)}
-              className="py-2.5 rounded-xl bg-[#121927] hover:bg-[#1e293d] active:scale-95 text-white font-semibold text-lg border border-white/10 shadow cursor-pointer touch-manipulation"
-            >
-              {d}
-            </button>
-          ))}
         </div>
 
-        {/* Bottom Arrow Switcher & Confirm Row: Left = Previous (↑), Right = Next (↓) */}
-        <div className="grid grid-cols-4 gap-1.5 pt-0.5" dir="ltr">
-          <button
-            type="button"
-            onClick={() => handleStep(-1)}
-            disabled={isFirst}
-            title="محفوظ کر کے اوپر پچھلے خانے میں جائیں"
-            className="py-2.5 px-2 rounded-xl bg-[#1c2436] hover:bg-[#28334a] disabled:opacity-35 active:scale-95 text-white border border-white/15 flex items-center justify-center gap-1 cursor-pointer touch-manipulation"
-          >
-            <ChevronUp className="w-5 h-5 text-[#00ffcc]" />
-            <span className="text-[11px] font-semibold">پچھلا</span>
-          </button>
+        {/* Bottom Section Navigation Bar */}
+        <div className="space-y-1.5">
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleStep(-1)}
+              disabled={isFirst}
+              className={`h-10 px-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1 transition active:scale-[0.98] disabled:opacity-35 cursor-pointer touch-manipulation whitespace-nowrap truncate ${
+                isDark
+                  ? 'bg-slate-800 border-slate-700 text-slate-100 hover:bg-slate-700'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <ChevronUp className="w-4 h-4 shrink-0" />
+              <span className="truncate">{target.prevLabel || 'پچھلا خانہ'}</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={commitAndClose}
-            className="col-span-2 py-2.5 px-3 rounded-xl bg-[#f5c400] hover:bg-[#ffd629] active:scale-95 text-black font-bold text-sm shadow-lg flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation"
-          >
-            <Check className="w-4 h-4 stroke-[2.8]" />
-            <span dir="rtl">
-              {target.kind === 'qty'
-                ? `تعداد درج کریں (${formattedResult})`
-                : `ریٹ درج کریں (${formattedResult})`}
-            </span>
-          </button>
+            <button
+              type="button"
+              onClick={() => handleStep(1)}
+              disabled={isLast}
+              className={`h-10 px-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1 transition active:scale-[0.98] disabled:opacity-35 cursor-pointer touch-manipulation whitespace-nowrap truncate ${
+                isDark
+                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                  : 'bg-slate-900 hover:bg-slate-800 text-white'
+              }`}
+            >
+              <span className="truncate">{target.nextLabel || 'اگلا خانہ'}</span>
+              <ChevronDown className="w-4 h-4 shrink-0" />
+            </button>
+          </div>
 
-          <button
-            type="button"
-            onClick={() => handleStep(1)}
-            disabled={isLast}
-            title="محفوظ کر کے نیچے اگلے خانے میں جائیں"
-            className="py-2.5 px-2 rounded-xl bg-[#1c2436] hover:bg-[#28334a] disabled:opacity-35 active:scale-95 text-white border border-white/15 flex items-center justify-center gap-1 cursor-pointer touch-manipulation"
-          >
-            <ChevronDown className="w-5 h-5 text-[#ffd700]" />
-            <span className="text-[11px] font-semibold">اگلا</span>
-          </button>
+          {target.nextSectionLabel && target.nextSectionNavIdx !== undefined && (
+            <button
+              type="button"
+              onClick={handleJumpSection}
+              className={`w-full h-8 px-3 rounded-xl text-[11.5px] font-semibold flex items-center justify-center gap-1.5 transition active:scale-[0.98] cursor-pointer touch-manipulation whitespace-nowrap ${
+                isDark
+                  ? 'bg-slate-800/80 text-slate-200 hover:bg-slate-800'
+                  : 'bg-[#F3F6F8] text-slate-700 hover:bg-[#E7EDF1]'
+              }`}
+            >
+              <span>اگلا سیکشن: {target.nextSectionLabel}</span>
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+            </button>
+          )}
         </div>
       </div>
     </div>

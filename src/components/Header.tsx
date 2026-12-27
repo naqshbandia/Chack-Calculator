@@ -94,35 +94,39 @@ export const Header: React.FC<Props> = ({
     <header className="mb-2 no-print w-full max-w-full overflow-hidden" dir="rtl">
       {/* SINGLE CLEAN TOP BAR: Brand + New Calculation (Reset) + Online + 3-Line Menu (☰) */}
       <div
-        className={`flex items-center justify-between gap-1.5 p-2 rounded-2xl border transition-colors shadow-sm w-full max-w-full ${
+        className={`flex items-center justify-between gap-2 px-3 py-2 rounded-2xl border transition-colors w-full max-w-full ${
           isDark
-            ? 'bg-black/70 border-[#ffd700]/35 text-white'
-            : 'bg-white border-emerald-600/30 text-slate-900 shadow-sm'
+            ? 'bg-slate-900 border-slate-700 text-white'
+            : 'bg-white border-slate-200 text-slate-900'
         }`}
       >
         {/* Brand section */}
-        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <button
             type="button"
             onClick={handleSecretLogoTap}
-            className="w-7 h-7 rounded-lg bg-gradient-to-tr from-[#ffd700] to-[#b8860b] text-black font-black flex items-center justify-center text-[11px] shrink-0 shadow cursor-pointer"
+            className={`w-8 h-8 rounded-xl font-black flex items-center justify-center text-[11px] shrink-0 cursor-pointer transition active:scale-95 ${
+              isDark
+                ? 'bg-[#ffd700] text-black'
+                : 'bg-slate-900 text-white'
+            }`}
           >
             AH
           </button>
           <div className="truncate min-w-0">
             <div
-              className={`text-xs sm:text-sm font-black tracking-tight leading-tight truncate ${
-                isDark ? 'text-[#ffd700]' : 'text-emerald-900'
+              className={`text-[13px] sm:text-sm font-bold tracking-tight leading-tight truncate ${
+                isDark ? 'text-white' : 'text-slate-900'
               }`}
             >
               ابوحماد گرافکس
             </div>
             <div
-              className={`text-[9px] sm:text-[10px] font-bold leading-tight truncate ${
-                isDark ? 'text-gray-300' : 'text-slate-600'
+              className={`text-[10px] font-medium leading-tight truncate ${
+                isDark ? 'text-slate-400' : 'text-slate-500'
               }`}
             >
-              پرو چک کیلکولیٹر و بلنگ سسٹم
+              چک کیلکولیٹر و بلنگ
             </div>
           </div>
         </div>
@@ -134,28 +138,28 @@ export const Header: React.FC<Props> = ({
               type="button"
               onClick={onNewCalculation}
               title="پرانا حساب صاف کر کے نیا حساب شروع کریں"
-              className={`px-2 py-1.5 rounded-xl font-black text-[10px] sm:text-xs border transition active:scale-95 cursor-pointer touch-manipulation flex items-center gap-1 shadow-sm whitespace-nowrap ${
+              className={`h-9 px-2.5 rounded-xl font-semibold text-[11px] sm:text-xs border transition active:scale-95 cursor-pointer touch-manipulation flex items-center gap-1 whitespace-nowrap ${
                 isDark
-                  ? 'bg-amber-500 text-black border-amber-300 hover:bg-amber-400'
-                  : 'bg-amber-500 text-black border-amber-600 hover:bg-amber-400'
+                  ? 'bg-slate-800 text-white border-slate-600 hover:bg-slate-700'
+                  : 'bg-[#F3F6F8] text-slate-800 border-slate-200 hover:bg-slate-200/70'
               }`}
             >
-              <RotateCcw className="w-3 h-3 stroke-[2.5] shrink-0" />
-              <span>ری سیٹ / نیا حساب</span>
+              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+              <span>نیا حساب</span>
             </button>
           )}
 
           <div
             title={isOnline ? 'آن لائن' : 'آف لائن موڈ'}
-            className={`p-1.5 rounded-xl text-xs font-semibold flex items-center justify-center border ${
+            className={`w-9 h-9 rounded-xl flex items-center justify-center border ${
               isOnline
                 ? isDark
-                  ? 'bg-emerald-950/70 text-emerald-400 border-emerald-500/30'
-                  : 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                : 'bg-amber-100 text-amber-800 border-amber-300'
+                  ? 'bg-slate-800 text-emerald-400 border-slate-700'
+                  : 'bg-white text-emerald-700 border-slate-200'
+                : 'bg-amber-50 text-amber-700 border-amber-200'
             }`}
           >
-            {isOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5 text-amber-600" />}
+            {isOnline ? <Wifi className="w-4 h-4" /> : <WifiOff className="w-4 h-4 text-amber-600" />}
           </div>
 
           {/* 3-Line Hamburger Menu Button */}
@@ -164,13 +168,13 @@ export const Header: React.FC<Props> = ({
             onClick={openMenu}
             title="مینیو کھولیں"
             aria-label="مینیو"
-            className={`p-1.5 sm:px-2.5 rounded-xl font-black text-xs border transition active:scale-90 cursor-pointer touch-manipulation flex items-center gap-1 shadow ${
+            className={`h-9 px-2.5 rounded-xl font-semibold text-xs border transition active:scale-95 cursor-pointer touch-manipulation flex items-center gap-1 ${
               isDark
-                ? 'bg-[#ffd700] text-black border-[#ffd700] hover:bg-[#ffe040]'
-                : 'bg-emerald-900 text-[#ffd700] border-emerald-950 hover:bg-emerald-800'
+                ? 'bg-slate-800 text-white border-slate-600 hover:bg-slate-700'
+                : 'bg-slate-900 text-white border-slate-900 hover:bg-slate-800'
             }`}
           >
-            <Menu className="w-4 h-4 stroke-[2.5]" />
+            <Menu className="w-4 h-4" />
             <span className="hidden sm:inline">مینیو</span>
           </button>
         </div>
