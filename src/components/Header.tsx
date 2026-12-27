@@ -94,10 +94,10 @@ export const Header: React.FC<Props> = ({
     <header className="mb-2 no-print w-full max-w-full overflow-hidden" dir="rtl">
       {/* SINGLE CLEAN TOP BAR: Brand + New Calculation (Reset) + Online + 3-Line Menu (☰) */}
       <div
-        className={`flex items-center justify-between gap-2 px-3 py-2 rounded-2xl border transition-colors w-full max-w-full ${
+        className={`flex items-center justify-between gap-2 px-3 py-2 rounded-2xl border shadow-lg shadow-black/20 transition-colors w-full max-w-full ${
           isDark
-            ? 'bg-slate-900 border-slate-700 text-white'
-            : 'bg-white border-slate-200 text-slate-900'
+            ? 'bg-slate-900/95 border-slate-700 text-white'
+            : 'bg-white border-white/80 text-slate-900'
         }`}
       >
         {/* Brand section */}

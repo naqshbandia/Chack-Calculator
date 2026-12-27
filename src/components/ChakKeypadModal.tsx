@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { X, ChevronDown, ChevronUp, Delete, ArrowLeft } from 'lucide-react';
-import { evaluateChakExpression, computeSectionSubtotal } from '../utils/calculator';
+import { evaluateChakExpression } from '../utils/calculator';
 import { AppTheme } from '../types';
 
 export interface KeypadTargetInfo {
@@ -8,17 +8,9 @@ export interface KeypadTargetInfo {
   totalCount: number;
   kind: 'qty' | 'rate';
   badgeLabel: string; // Active field title e.g. "سائز 18 فٹ · تعداد" or "فٹواری ریٹ (18 تا 12)"
-  subtitleLabel: string; // Quiet context e.g. "18 تا 12 · خانہ 1 / 14"
+  subtitleLabel: string; // Quiet context e.g. "18 تا 12 · خانہ 1/14"
   unitLabel: string; // e.g. "تعداد" or "روپے"
   initialValue: string;
-  // Live complete-row preview metadata
-  size?: number;
-  cut?: number;
-  rateRole?: 'fotwari' | 'hundred';
-  sectionTotal?: number;
-  sectionHundred?: number;
-  sectionRangeLabel?: string;
-  // Navigation labels
   prevLabel?: string;
   nextLabel?: string;
   nextSectionLabel?: string;
@@ -32,6 +24,7 @@ interface Props {
   onCommitValue: (navIdx: number, numericValue: string) => void;
   onNavigate: (delta: number, currentCalculatedValue: string) => void;
   onJumpTo?: (targetIdx: number, currentCalculatedValue: string) => void;
+  onHeightChange?: (height: number) => void;
   onClose: () => void;
   theme?: AppTheme;
 }
@@ -43,12 +36,30 @@ export const ChakKeypadModal: React.FC<Props> = ({
   onCommitValue,
   onNavigate,
   onJumpTo,
+  onHeightChange,
   onClose,
   theme = 'light',
 }) => {
   const [expression, setExpression] = useState('0');
   const lastSyncedKeyRef = useRef<string | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const isDark = theme === 'dark';
+
+  // Report actual rendered docked keypad height so the real table scrolls the active row cleanly right above it
+  useEffect(() => {
+    if (!isOpen || !panelRef.current || !onHeightChange) return;
+    const el = panelRef.current;
+    const report = () => {
+      onHeightChange(Math.ceil(el.getBoundingClientRect().height));
+    };
+    report();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(report);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    return undefined;
+  }, [isOpen, target?.navIdx, onHeightChange]);
 
   // Sync expression ONLY when opening or switching to a different cell (never mid-expression on live preview updates)
   useEffect(() => {
@@ -222,37 +233,6 @@ export const ChakKeypadModal: React.FC<Props> = ({
   const isFirst = target.navIdx <= 0;
   const isLast = target.navIdx >= target.totalCount - 1;
 
-  // Live row math for quantity mode
-  const rowSize = target.size ?? 0;
-  const rowCut = target.cut ?? 0;
-  const liveRowFotwari = target.kind === 'qty' ? rowSize * rowCut * evaluatedNumber : 0;
-  const liveRowHundred = liveRowFotwari / 100;
-
-  // Live rate math for rate mode
-  const secTotal = target.sectionTotal ?? 0;
-  const secHundred = target.sectionHundred ?? 0;
-  const liveFotwariRate =
-    target.kind === 'rate'
-      ? target.rateRole === 'fotwari'
-        ? evaluatedNumber
-        : evaluatedNumber / 100
-      : 0;
-  const liveHundredRate =
-    target.kind === 'rate'
-      ? target.rateRole === 'hundred'
-        ? evaluatedNumber
-        : evaluatedNumber * 100
-      : 0;
-  const liveSectionAmount =
-    target.kind === 'rate'
-      ? computeSectionSubtotal(secTotal, secHundred, liveFotwariRate, liveHundredRate)
-      : 0;
-
-  const formatRatePreview = (n: number) => {
-    if (!isFinite(n) || n <= 0) return '0';
-    return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(2)));
-  };
-
   const digitBtnClass = isDark
     ? 'bg-slate-800 hover:bg-slate-700 text-white'
     : 'bg-[#F6F8F9] hover:bg-[#ECEFF2] text-[#263238]';
@@ -271,15 +251,16 @@ export const ChakKeypadModal: React.FC<Props> = ({
       dir="rtl"
     >
       <div
-        className={`pointer-events-auto w-full max-w-md rounded-t-[24px] px-3 pt-2 pb-3 shadow-[0_-10px_36px_rgba(15,23,42,0.16)] space-y-2 ${
+        ref={panelRef}
+        className={`pointer-events-auto w-full max-w-md rounded-t-[24px] px-3 pt-2 pb-3 shadow-[0_-10px_34px_rgba(15,23,42,0.16)] space-y-2 ${
           isDark
             ? 'bg-slate-900 text-white border-t border-slate-700'
             : 'bg-white text-slate-900 border-t border-slate-200'
         }`}
       >
-        {/* Subtle handle + Active Field Title */}
+        {/* Ultra-clean single header row — zero duplication with the real table directly above! */}
         <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0 flex-1 flex items-baseline gap-2">
+          <div className="min-w-0 flex-1 flex items-center gap-2">
             <h3
               className={`text-sm font-bold leading-tight truncate ${
                 isDark ? 'text-white' : 'text-slate-900'
@@ -287,13 +268,26 @@ export const ChakKeypadModal: React.FC<Props> = ({
             >
               {target.badgeLabel}
             </h3>
-            <span
-              className={`text-[11px] font-medium truncate shrink-0 ${
-                isDark ? 'text-slate-400' : 'text-slate-500'
-              }`}
-            >
-              {target.subtitleLabel}
-            </span>
+            {hasOperator ? (
+              <span
+                dir="ltr"
+                className={`px-2 py-0.5 rounded-lg text-xs font-mono font-bold truncate shrink-0 ${
+                  isDark
+                    ? 'bg-slate-800 text-emerald-300 border border-slate-700'
+                    : 'bg-[#F3F6F8] text-slate-900 border border-slate-200'
+                }`}
+              >
+                {expression} = {formattedResult}
+              </span>
+            ) : (
+              <span
+                className={`text-[11px] font-medium truncate shrink-0 ${
+                  isDark ? 'text-slate-400' : 'text-slate-500'
+                }`}
+              >
+                {target.subtitleLabel}
+              </span>
+            )}
           </div>
 
           <button
@@ -309,189 +303,6 @@ export const ChakKeypadModal: React.FC<Props> = ({
             <X className="w-4 h-4" />
           </button>
         </div>
-
-        {/* Complete Live Active Row Strip (shows Size, Cut, Qty, Fotwari, Hundred right above keypad) */}
-        {target.kind === 'qty' ? (
-          <div
-            className={`rounded-xl border overflow-hidden ${
-              isDark
-                ? 'border-slate-700 bg-slate-950'
-                : 'border-slate-200 bg-[#F8FAFB]'
-            }`}
-          >
-            <div
-              className={`grid grid-cols-5 text-center text-[10px] font-semibold py-1 border-b ${
-                isDark
-                  ? 'border-slate-800 text-slate-400 bg-slate-800/70'
-                  : 'border-slate-200 text-slate-500 bg-[#F3F6F8]'
-              }`}
-            >
-              <div>سائز</div>
-              <div>کٹنگ</div>
-              <div className="text-[#DF535B] font-bold">تعداد</div>
-              <div>فٹواری</div>
-              <div>سینکڑے</div>
-            </div>
-            <div className="grid grid-cols-5 text-center items-center py-1 px-1 gap-1 font-mono tabular-nums text-xs sm:text-sm">
-              <div className="font-bold">{rowSize}</div>
-              <div className={isDark ? 'text-slate-400' : 'text-slate-500'}>{rowCut}</div>
-              <div
-                className={`h-8 rounded-lg border flex items-center justify-center font-bold animate-active-cell px-0.5 truncate ${
-                  isDark ? 'bg-slate-900 text-white' : 'bg-white text-slate-900'
-                }`}
-                dir="ltr"
-              >
-                <span className="truncate">{formattedResult}</span>
-                <span className="inline-block w-[2px] h-4 bg-[#DF535B] rounded-full animate-caret-blink ml-0.5 shrink-0" />
-              </div>
-              <div
-                className={`font-bold truncate ${
-                  liveRowFotwari > 0
-                    ? isDark
-                      ? 'text-emerald-300'
-                      : 'text-slate-900'
-                    : isDark
-                    ? 'text-slate-600'
-                    : 'text-slate-400'
-                }`}
-              >
-                {liveRowFotwari.toLocaleString()}
-              </div>
-              <div
-                className={`font-semibold truncate ${
-                  liveRowHundred > 0
-                    ? isDark
-                      ? 'text-slate-200'
-                      : 'text-slate-700'
-                    : isDark
-                    ? 'text-slate-600'
-                    : 'text-slate-400'
-                }`}
-              >
-                {liveRowHundred.toFixed(2)}
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div
-            className={`rounded-xl border overflow-hidden ${
-              isDark
-                ? 'border-slate-700 bg-slate-950'
-                : 'border-slate-200 bg-[#F8FAFB]'
-            }`}
-          >
-            <div
-              className={`grid grid-cols-5 text-center text-[10px] font-semibold py-1 border-b ${
-                isDark
-                  ? 'border-slate-800 text-slate-400 bg-slate-800/70'
-                  : 'border-slate-200 text-slate-500 bg-[#F3F6F8]'
-              }`}
-            >
-              <div className={target.rateRole === 'fotwari' ? 'text-[#DF535B] font-bold' : ''}>
-                فٹواری ریٹ
-              </div>
-              <div className={target.rateRole === 'hundred' ? 'text-[#DF535B] font-bold' : ''}>
-                سینکڑے ریٹ
-              </div>
-              <div>ٹوٹل فٹ</div>
-              <div>سینکڑے</div>
-              <div>کل رقم</div>
-            </div>
-            <div className="grid grid-cols-5 text-center items-center py-1 px-1 gap-1 font-mono tabular-nums text-[11px] sm:text-xs">
-              <div
-                className={`h-8 rounded-lg border flex items-center justify-center font-bold px-0.5 truncate ${
-                  target.rateRole === 'fotwari'
-                    ? isDark
-                      ? 'bg-slate-900 text-white animate-active-cell'
-                      : 'bg-white text-slate-900 animate-active-cell'
-                    : isDark
-                    ? 'border-slate-700 bg-slate-900/50 text-slate-300'
-                    : 'border-slate-200 bg-white text-slate-700'
-                }`}
-                dir="ltr"
-              >
-                <span className="truncate">{formatRatePreview(liveFotwariRate)}</span>
-                {target.rateRole === 'fotwari' && (
-                  <span className="inline-block w-[2px] h-3.5 bg-[#DF535B] rounded-full animate-caret-blink ml-0.5 shrink-0" />
-                )}
-              </div>
-              <div
-                className={`h-8 rounded-lg border flex items-center justify-center font-bold px-0.5 truncate ${
-                  target.rateRole === 'hundred'
-                    ? isDark
-                      ? 'bg-slate-900 text-white animate-active-cell'
-                      : 'bg-white text-slate-900 animate-active-cell'
-                    : isDark
-                    ? 'border-slate-700 bg-slate-900/50 text-slate-300'
-                    : 'border-slate-200 bg-white text-slate-700'
-                }`}
-                dir="ltr"
-              >
-                <span className="truncate">{formatRatePreview(liveHundredRate)}</span>
-                {target.rateRole === 'hundred' && (
-                  <span className="inline-block w-[2px] h-3.5 bg-[#DF535B] rounded-full animate-caret-blink ml-0.5 shrink-0" />
-                )}
-              </div>
-              <div className="font-semibold truncate">{secTotal.toLocaleString()}</div>
-              <div className="font-semibold truncate">{secHundred.toFixed(2)}</div>
-              <div
-                className={`h-8 rounded-lg flex items-center justify-center font-bold px-0.5 truncate ${
-                  isDark ? 'bg-emerald-600 text-white' : 'bg-slate-900 text-white'
-                }`}
-              >
-                {liveSectionAmount.toLocaleString('en-US', { maximumFractionDigits: 2 })}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Clean White Input Display Box with Blinking Cursor (matching reference screenshot) */}
-        <div
-          className={`rounded-xl border px-3 py-1.5 transition-colors ${
-            isDark
-              ? 'bg-slate-950 border-slate-700 text-white'
-              : 'bg-white border-slate-200 text-slate-900'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2" dir="ltr">
-            <span
-              className={`text-[11px] font-semibold shrink-0 ${
-                isDark ? 'text-slate-400' : 'text-slate-500'
-              }`}
-              dir="rtl"
-            >
-              {target.unitLabel}
-            </span>
-            <div className="min-w-0 flex items-center justify-end gap-2">
-              {hasOperator && (
-                <span
-                  className={`text-xs font-mono truncate ${
-                    isDark ? 'text-slate-400' : 'text-slate-500'
-                  }`}
-                >
-                  {expression} =
-                </span>
-              )}
-              <div className="text-[22px] leading-tight font-bold font-mono tabular-nums tracking-tight flex items-center justify-end">
-                <span className="truncate">{hasOperator ? formattedResult : expression}</span>
-                <span className="inline-block w-[2.5px] h-5 bg-[#DF535B] rounded-full animate-caret-blink ml-0.5 shrink-0" />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Primary Full-Width Save / Confirm Pill Button */}
-        <button
-          type="button"
-          onClick={commitAndClose}
-          className="w-full h-10 rounded-full bg-[#DF535B] hover:bg-[#CE444C] active:scale-[0.985] text-white font-bold text-sm tracking-wide shadow-sm transition cursor-pointer touch-manipulation flex items-center justify-center gap-2"
-        >
-          <span>
-            {target.kind === 'qty'
-              ? `محفوظ کریں · تعداد ${formattedResult}`
-              : `محفوظ کریں · ریٹ ${formattedResult}`}
-          </span>
-        </button>
 
         {/* Exact 4x5 Clean Keypad Grid matching reference screenshot (tall + spanning 2 rows) */}
         <div className="grid grid-cols-4 gap-1.5 font-mono select-none" dir="ltr">
@@ -607,35 +418,46 @@ export const ChakKeypadModal: React.FC<Props> = ({
           </button>
         </div>
 
-        {/* Bottom Section Navigation Bar */}
+        {/* Bottom 3-Button Bar (RTL): Right = اگلا | Center = محفوظ کریں (red) | Left = پچھلا */}
         <div className="space-y-1.5">
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              onClick={() => handleStep(-1)}
-              disabled={isFirst}
-              className={`h-10 px-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1 transition active:scale-[0.98] disabled:opacity-35 cursor-pointer touch-manipulation whitespace-nowrap truncate ${
-                isDark
-                  ? 'bg-slate-800 border-slate-700 text-slate-100 hover:bg-slate-700'
-                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <ChevronUp className="w-4 h-4 shrink-0" />
-              <span className="truncate">{target.prevLabel || 'پچھلا خانہ'}</span>
-            </button>
-
+          <div className="grid grid-cols-[1.08fr_1fr_1.08fr] gap-1.5">
+            {/* Right side (RTL col 1): Next (اگلا) */}
             <button
               type="button"
               onClick={() => handleStep(1)}
               disabled={isLast}
-              className={`h-10 px-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1 transition active:scale-[0.98] disabled:opacity-35 cursor-pointer touch-manipulation whitespace-nowrap truncate ${
+              className={`h-10 px-2 rounded-xl text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition active:scale-[0.98] disabled:opacity-35 cursor-pointer touch-manipulation whitespace-nowrap truncate ${
                 isDark
                   ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
                   : 'bg-slate-900 hover:bg-slate-800 text-white'
               }`}
             >
               <span className="truncate">{target.nextLabel || 'اگلا خانہ'}</span>
-              <ChevronDown className="w-4 h-4 shrink-0" />
+              <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+            </button>
+
+            {/* Center (RTL col 2): Save (محفوظ کریں — exact rose-coral #DF535B) */}
+            <button
+              type="button"
+              onClick={commitAndClose}
+              className="h-10 px-2 rounded-full bg-[#DF535B] hover:bg-[#CE444C] active:scale-[0.97] text-white font-bold text-xs shadow-sm transition cursor-pointer touch-manipulation flex items-center justify-center whitespace-nowrap"
+            >
+              <span>محفوظ کریں</span>
+            </button>
+
+            {/* Left side (RTL col 3): Previous (پچھلا) */}
+            <button
+              type="button"
+              onClick={() => handleStep(-1)}
+              disabled={isFirst}
+              className={`h-10 px-2 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition active:scale-[0.98] disabled:opacity-35 cursor-pointer touch-manipulation whitespace-nowrap truncate ${
+                isDark
+                  ? 'bg-slate-800 border-slate-700 text-slate-100 hover:bg-slate-700'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{target.prevLabel || 'پچھلا خانہ'}</span>
             </button>
           </div>
 

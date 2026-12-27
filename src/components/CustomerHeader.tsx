@@ -24,10 +24,10 @@ export const CustomerHeader: React.FC<Props> = ({
 
   return (
     <div
-      className={`rounded-2xl border p-2 transition-colors ${
+      className={`rounded-2xl border p-2 shadow-lg shadow-black/20 transition-colors ${
         isDark
-          ? 'bg-slate-900/90 border-slate-700'
-          : 'bg-white border-slate-200'
+          ? 'bg-slate-900/95 border-slate-700'
+          : 'bg-white border-white/80'
       }`}
       dir="rtl"
     >

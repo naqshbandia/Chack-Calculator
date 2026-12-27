@@ -52,6 +52,7 @@ export const CalculatorTable: React.FC<Props> = ({
   // Refs in exact top-to-bottom visual order:
   // [Table 1 rows] -> [Table 1 rates (2)] -> [Table 2 rows] -> [Table 2 rates (2)]
   const fieldRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const keypadHeightRef = useRef<number>(365);
   const [activeNavIdx, setActiveNavIdx] = useState<number | null>(null);
 
   useEffect(() => {
@@ -229,8 +230,8 @@ export const CalculatorTable: React.FC<Props> = ({
 
     const prevShort = navIdx > 0 ? getShortFieldName(navIdx - 1) : '';
     const nextShort = navIdx < totalNavigableCount - 1 ? getShortFieldName(navIdx + 1) : '';
-    const prevLabel = prevShort ? `پچھلا: ${prevShort}` : 'پچھلا خانہ';
-    const nextLabel = nextShort ? `اگلا: ${nextShort}` : 'آخری خانہ';
+    const prevLabel = prevShort || 'پچھلا';
+    const nextLabel = nextShort || 'آخری';
 
     if (navIdx < upperCount) {
       const row = upperRows[navIdx];
@@ -242,8 +243,6 @@ export const CalculatorTable: React.FC<Props> = ({
         subtitleLabel: `18 تا 12 · خانہ ${row.dataIndex + 1}/${rows.length}`,
         unitLabel: 'تعداد',
         initialValue: row.qtyStr,
-        size: row.size,
-        cut: row.cut,
         prevLabel,
         nextLabel,
         nextSectionLabel: 'ریٹ (سائز 18 تا 12)',
@@ -260,10 +259,6 @@ export const CalculatorTable: React.FC<Props> = ({
         subtitleLabel: 'خودکار لنک',
         unitLabel: 'روپے',
         initialValue: fotwariRateUpper,
-        rateRole: 'fotwari',
-        sectionTotal: upperTotal,
-        sectionHundred: upperHundred,
-        sectionRangeLabel: '18 تا 12',
         prevLabel,
         nextLabel,
         nextSectionLabel: 'سائز 11 تا 5',
@@ -280,10 +275,6 @@ export const CalculatorTable: React.FC<Props> = ({
         subtitleLabel: 'خودکار لنک',
         unitLabel: 'روپے',
         initialValue: hundredRateUpper,
-        rateRole: 'hundred',
-        sectionTotal: upperTotal,
-        sectionHundred: upperHundred,
-        sectionRangeLabel: '18 تا 12',
         prevLabel,
         nextLabel,
         nextSectionLabel: 'سائز 11 تا 5',
@@ -302,8 +293,6 @@ export const CalculatorTable: React.FC<Props> = ({
         subtitleLabel: `11 تا 5 · خانہ ${row.dataIndex + 1}/${rows.length}`,
         unitLabel: 'تعداد',
         initialValue: row.qtyStr,
-        size: row.size,
-        cut: row.cut,
         prevLabel,
         nextLabel,
         nextSectionLabel: 'ریٹ (سائز 11 تا 5)',
@@ -320,10 +309,6 @@ export const CalculatorTable: React.FC<Props> = ({
         subtitleLabel: 'خودکار لنک',
         unitLabel: 'روپے',
         initialValue: fotwariRateLower,
-        rateRole: 'fotwari',
-        sectionTotal: lowerTotal,
-        sectionHundred: lowerHundred,
-        sectionRangeLabel: '11 تا 5',
         prevLabel,
         nextLabel,
       };
@@ -337,30 +322,43 @@ export const CalculatorTable: React.FC<Props> = ({
       subtitleLabel: 'خودکار لنک',
       unitLabel: 'روپے',
       initialValue: hundredRateLower,
-      rateRole: 'hundred',
-      sectionTotal: lowerTotal,
-      sectionHundred: lowerHundred,
-      sectionRangeLabel: '11 تا 5',
       prevLabel,
       nextLabel,
     };
   };
 
-  const scrollToField = (idx: number) => {
+  const scrollToField = useCallback((idx: number) => {
     window.requestAnimationFrame(() => {
       const el = fieldRefs.current[idx];
       if (!el) return;
       try {
-        const rect = el.getBoundingClientRect();
-        // Position the active row comfortably in the upper visible window above the docked keypad
-        const desiredViewportTop = Math.min(180, Math.max(105, window.innerHeight * 0.22));
-        const targetY = window.scrollY + rect.top - desiredViewportTop;
+        // Scroll the real table row right above the docked keypad (with ~18px breathing room)
+        const rowEl = el.closest('tr') || el;
+        const rect = rowEl.getBoundingClientRect();
+        const padH = keypadHeightRef.current || 365;
+        const desiredBottomInViewport = Math.max(120, window.innerHeight - padH - 18);
+        const targetY = window.scrollY + rect.bottom - desiredBottomInViewport;
         window.scrollTo({ top: Math.max(0, targetY), behavior: 'smooth' });
       } catch {
         // ignore
       }
     });
-  };
+  }, []);
+
+  // Re-align the active row whenever it changes (ensuring bottom padding is already mounted)
+  useEffect(() => {
+    if (activeNavIdx === null) return;
+    const t = window.setTimeout(() => {
+      scrollToField(activeNavIdx);
+    }, 40);
+    return () => window.clearTimeout(t);
+  }, [activeNavIdx, scrollToField]);
+
+  const handleKeypadHeightChange = useCallback((h: number) => {
+    if (h > 100) {
+      keypadHeightRef.current = h;
+    }
+  }, []);
 
   const openKeypadAt = (navIdx: number) => {
     const clamped = Math.max(0, Math.min(totalNavigableCount - 1, navIdx));
@@ -503,7 +501,7 @@ export const CalculatorTable: React.FC<Props> = ({
               : 'bg-[#F7F6F4] text-slate-900'
           }`}
         >
-          <div className="grid grid-cols-5 gap-1.5 text-center items-end">
+          <div className="grid grid-cols-[0.88fr_1fr_0.96fr_0.92fr_1.34fr] gap-1 text-center items-end">
             {/* 1 (Right). Fotwari Rate Input */}
             <div className="flex flex-col items-center gap-1 min-w-0">
               <span
@@ -627,15 +625,28 @@ export const CalculatorTable: React.FC<Props> = ({
               >
                 کل رقم
               </span>
-              <div
-                className={`w-full h-9 px-0.5 rounded-xl flex items-center justify-center font-mono tabular-nums font-bold text-xs sm:text-sm truncate ${
-                  isDark
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-slate-900 text-white'
-                }`}
-              >
-                {secAmount.toLocaleString('en-US', { maximumFractionDigits: 2 })}
-              </div>
+              {(() => {
+                const formattedAmt = secAmount.toLocaleString('en-US', {
+                  maximumFractionDigits: 2,
+                });
+                const amtFontClass =
+                  formattedAmt.length >= 10
+                    ? 'text-[9.5px] sm:text-[11px]'
+                    : formattedAmt.length >= 8
+                    ? 'text-[10.5px] sm:text-xs'
+                    : 'text-xs sm:text-sm';
+                return (
+                  <div
+                    className={`w-full h-9 px-1 rounded-xl flex items-center justify-center font-mono tabular-nums font-bold ${amtFontClass} whitespace-nowrap overflow-hidden ${
+                      isDark
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-900 text-white'
+                    }`}
+                  >
+                    {formattedAmt}
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </td>
@@ -652,10 +663,10 @@ export const CalculatorTable: React.FC<Props> = ({
     >
       {/* Clean Segmented Chak Selector Tabs */}
       <div
-        className={`grid grid-cols-4 gap-1 p-1 rounded-2xl border ${
+        className={`grid grid-cols-4 gap-1 p-1 rounded-2xl border shadow-lg shadow-black/20 ${
           isDark
-            ? 'bg-slate-900 border-slate-700'
-            : 'bg-[#F3F6F8] border-slate-200'
+            ? 'bg-slate-900/95 border-slate-700'
+            : 'bg-white/90 border-white/70 backdrop-blur-sm'
         }`}
       >
         {CHAK_CONFIGS.map((conf, index) => {
@@ -668,11 +679,11 @@ export const CalculatorTable: React.FC<Props> = ({
               className={`h-9 px-1 text-[11.5px] sm:text-xs font-semibold rounded-xl transition truncate cursor-pointer touch-manipulation active:scale-95 ${
                 isActive
                   ? isDark
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'bg-white text-slate-900 shadow-sm font-bold'
+                    ? 'bg-white text-slate-900 shadow-sm font-bold'
+                    : 'bg-gradient-to-l from-[#0b4f6c] to-[#0d6b66] text-white shadow-sm font-bold'
                   : isDark
-                  ? 'text-slate-400 hover:text-white'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'text-slate-300 hover:text-white'
+                  : 'text-slate-700 hover:text-slate-950'
               }`}
             >
               {conf.urduName}
@@ -685,16 +696,16 @@ export const CalculatorTable: React.FC<Props> = ({
       <button
         type="button"
         onClick={() => openKeypadAt(0)}
-        className={`w-full h-10 flex items-center justify-between gap-2 px-3 rounded-xl border text-xs sm:text-sm font-bold transition active:scale-[0.99] cursor-pointer touch-manipulation ${
+        className={`w-full h-10 flex items-center justify-between gap-2 px-3 rounded-xl border text-xs sm:text-sm font-bold shadow-md shadow-black/15 transition active:scale-[0.99] cursor-pointer touch-manipulation ${
           isDark
-            ? 'bg-slate-900 border-slate-700 text-white'
-            : 'bg-white border-slate-200 text-slate-900 hover:bg-slate-50'
+            ? 'bg-slate-900/95 border-slate-700 text-white'
+            : 'bg-white border-white/80 text-slate-900 hover:bg-slate-50'
         }`}
       >
         <span>18 سے 12 تک کا حساب</span>
         <span
           className={`px-2.5 py-1 font-semibold rounded-lg text-[11px] inline-flex items-center gap-1 shrink-0 ${
-            isDark ? 'bg-slate-800 text-slate-200' : 'bg-[#F3F6F8] text-slate-700'
+            isDark ? 'bg-slate-800 text-slate-200' : 'bg-sky-50 text-sky-900 border border-sky-200/70'
           }`}
         >
           <ArrowDown className="w-3 h-3" />
@@ -704,8 +715,8 @@ export const CalculatorTable: React.FC<Props> = ({
 
       {/* ==================== UNIFIED CLEAN WHITE TABLE (SIZES 18 TO 5) ==================== */}
       <div
-        className={`overflow-hidden rounded-2xl border ${
-          isDark ? 'border-slate-700 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-900'
+        className={`overflow-hidden rounded-2xl border shadow-xl shadow-black/25 ${
+          isDark ? 'border-slate-700 bg-slate-900/95 text-white' : 'border-white/80 bg-white text-slate-900'
         }`}
       >
         <table className="w-full text-center border-collapse text-xs sm:text-sm">
@@ -836,12 +847,12 @@ export const CalculatorTable: React.FC<Props> = ({
         </table>
       </div>
 
-      {/* ==================== GRAND TOTAL SUMMARY (CLEAN WHITE MINIMAL) ==================== */}
+      {/* ==================== GRAND TOTAL SUMMARY ==================== */}
       <div
-        className={`p-4 rounded-2xl border space-y-2.5 ${
+        className={`p-4 rounded-2xl border shadow-xl shadow-black/25 space-y-2.5 ${
           isDark
-            ? 'bg-slate-900 border-slate-700 text-white'
-            : 'bg-[#F8FAFB] border-slate-200 text-slate-900'
+            ? 'bg-slate-900/95 border-slate-700 text-white'
+            : 'bg-white border-white/80 text-slate-900'
         }`}
       >
         <div
@@ -949,7 +960,7 @@ export const CalculatorTable: React.FC<Props> = ({
         <button
           type="button"
           onClick={onSaveBill}
-          className="h-12 px-3 bg-[#DF535B] hover:bg-[#CE444C] active:scale-[0.98] text-white font-bold text-xs sm:text-sm rounded-full shadow-sm transition flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation"
+          className="h-12 px-3 bg-[#DF535B] hover:bg-[#CE444C] active:scale-[0.98] text-white font-bold text-xs sm:text-sm rounded-full shadow-lg shadow-black/25 transition flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation"
         >
           <Save className="w-4 h-4 shrink-0" />
           <span>بل محفوظ کریں</span>
@@ -958,10 +969,10 @@ export const CalculatorTable: React.FC<Props> = ({
         <button
           type="button"
           onClick={onShowSavedBills}
-          className={`h-12 px-3 border font-bold text-xs sm:text-sm rounded-full transition active:scale-[0.98] flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation ${
+          className={`h-12 px-3 border font-bold text-xs sm:text-sm rounded-full shadow-lg shadow-black/20 transition active:scale-[0.98] flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation ${
             isDark
               ? 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-white'
-              : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-800'
+              : 'bg-white hover:bg-slate-50 border-white/80 text-slate-900'
           }`}
         >
           <FolderOpen className="w-4 h-4 shrink-0" />
@@ -971,10 +982,10 @@ export const CalculatorTable: React.FC<Props> = ({
         <button
           type="button"
           onClick={onOpenPDFModal}
-          className={`col-span-2 h-11 px-3 font-bold text-xs sm:text-sm rounded-full transition active:scale-[0.98] flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation ${
+          className={`col-span-2 h-11 px-3 font-bold text-xs sm:text-sm rounded-full shadow-lg shadow-black/25 transition active:scale-[0.98] flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation ${
             isDark
-              ? 'bg-slate-700 hover:bg-slate-600 text-white'
-              : 'bg-slate-900 hover:bg-slate-800 text-white'
+              ? 'bg-gradient-to-r from-sky-600 to-teal-600 hover:from-sky-500 hover:to-teal-500 text-white border border-sky-400/30'
+              : 'bg-gradient-to-r from-[#0284c7] to-[#0f766e] hover:from-[#0369a1] hover:to-[#0d5c55] text-white border border-white/25'
           }`}
         >
           <FileText className="w-4 h-4 shrink-0" />
@@ -990,6 +1001,7 @@ export const CalculatorTable: React.FC<Props> = ({
         onCommitValue={commitValueForNavIdx}
         onNavigate={handleKeypadNavigate}
         onJumpTo={handleKeypadJumpTo}
+        onHeightChange={handleKeypadHeightChange}
         onClose={() => setActiveNavIdx(null)}
         theme={theme}
       />

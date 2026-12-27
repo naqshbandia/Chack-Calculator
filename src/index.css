@@ -22,6 +22,25 @@
   font-family: 'Lalezar', 'Noto Sans Arabic', 'Segoe UI', cursive, sans-serif;
 }
 
+.app-backdrop-light {
+  background-color: #071923;
+  background-image:
+    radial-gradient(ellipse 90% 55% at 12% 0%, rgba(56, 189, 248, 0.36) 0%, transparent 62%),
+    radial-gradient(ellipse 85% 55% at 92% 22%, rgba(20, 184, 166, 0.34) 0%, transparent 62%),
+    radial-gradient(ellipse 80% 60% at 50% 100%, rgba(14, 165, 233, 0.24) 0%, transparent 65%),
+    linear-gradient(160deg, #06131c 0%, #0b3a4a 36%, #0c4d52 64%, #050b10 100%);
+  background-attachment: fixed;
+}
+
+.app-backdrop-dark {
+  background-color: #03070b;
+  background-image:
+    radial-gradient(ellipse 85% 50% at 15% 0%, rgba(14, 165, 233, 0.18) 0%, transparent 60%),
+    radial-gradient(ellipse 80% 50% at 90% 28%, rgba(13, 148, 136, 0.18) 0%, transparent 60%),
+    linear-gradient(165deg, #020508 0%, #071f29 45%, #07292b 72%, #020406 100%);
+  background-attachment: fixed;
+}
+
 @keyframes caret-blink {
   0%, 49% {
     opacity: 1;

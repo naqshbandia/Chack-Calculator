@@ -99,7 +99,7 @@ export default function App() {
     }
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', resolved === 'dark' ? '#0f172a' : '#ffffff');
+      metaTheme.setAttribute('content', resolved === 'dark' ? '#03070b' : '#071c26');
     }
   };
 
@@ -764,8 +764,8 @@ export default function App() {
       onTouchCancel={handleTouchEnd}
       className={`min-h-screen p-2.5 sm:p-4 select-none transition-colors duration-200 relative w-full max-w-full overflow-x-clip ${
         isDark
-          ? 'bg-slate-950 text-white'
-          : 'bg-white text-slate-900'
+          ? 'app-backdrop-dark text-white'
+          : 'app-backdrop-light text-slate-900'
       }`}
     >
       {/* Native App Pull-to-Refresh Indicator */}
@@ -856,10 +856,10 @@ export default function App() {
           <div className="space-y-2.5">
             {editingBillId && (
               <div
-                className={`flex items-center justify-between gap-2 px-3 py-2 rounded-2xl border text-xs font-semibold ${
+                className={`flex items-center justify-between gap-2 px-3 py-2 rounded-2xl border text-xs font-semibold shadow-md shadow-black/20 ${
                   isDark
-                    ? 'bg-slate-900 border-sky-500/60 text-sky-200'
-                    : 'bg-sky-50 border-sky-200 text-sky-900'
+                    ? 'bg-slate-900/95 border-sky-500/60 text-sky-200'
+                    : 'bg-sky-50 border-sky-200 text-sky-950'
                 }`}
               >
                 <span>
@@ -916,23 +916,21 @@ export default function App() {
         )}
 
         {/* Footer */}
-        <footer className={`pt-3 pb-6 text-center text-xs space-y-1.5 no-print ${isDark ? 'text-slate-400' : 'text-slate-500'}`} dir="rtl">
+        <footer className="pt-3 pb-6 text-center text-xs space-y-1.5 no-print text-sky-100/90 drop-shadow-sm" dir="rtl">
           <div className="flex items-center justify-center text-[11px]">
             <a
               href="https://wa.me/923329106002?text=محترم%20ابوحماد%20گرافکس%20ڈیزائنر!%20مجھے%20کیلکولیٹر%20کے%20بارے%20میں%20رہنمائی%20%2F%20مشورہ%20چاہیے"
               target="_blank"
               rel="noopener noreferrer"
-              className={`hover:underline font-semibold inline-flex items-center gap-1 whitespace-nowrap ${
-                isDark ? 'text-slate-200' : 'text-slate-700'
-              }`}
+              className="hover:underline font-semibold inline-flex items-center gap-1 whitespace-nowrap text-white"
             >
-              <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+              <MessageCircle className="w-3.5 h-3.5 shrink-0 text-emerald-300" />
               <span>رہنمائی و واٹس ایپ رابطہ · ابوحماد گرافکس ڈیزائنر</span>
             </a>
           </div>
-          <div className="text-[11px] tracking-wide font-medium">
+          <div className="text-[11px] tracking-wide font-medium text-sky-100/85">
             سافٹ ویئر پرووائیڈر:{' '}
-            <span className={isDark ? 'text-white font-semibold' : 'text-slate-800 font-semibold'}>
+            <span className="text-white font-semibold">
               ابوحماد گرافکس ڈیزائنر
             </span>
           </div>
