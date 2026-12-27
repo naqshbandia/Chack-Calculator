@@ -8,6 +8,9 @@ import {
 } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   Firestore,
 } from 'firebase/firestore';
 import fallbackFirebaseConfig from '../firebase-applet-config.json';
@@ -36,13 +39,41 @@ function createProvider(): GoogleAuthProvider {
   return provider;
 }
 
+function createFirestoreDb(targetApp: FirebaseApp, databaseId?: string): Firestore {
+  const settings = {
+    experimentalAutoDetectLongPolling: true,
+    ignoreUndefinedProperties: true,
+    localCache: persistentLocalCache({
+      tabManager: persistentMultipleTabManager(),
+    }),
+  };
+  try {
+    return databaseId
+      ? initializeFirestore(targetApp, settings, databaseId)
+      : initializeFirestore(targetApp, settings);
+  } catch {
+    // Fallback if Firestore was already initialized (e.g. HMR or restricted IndexedDB context)
+    try {
+      const minimalSettings = {
+        experimentalAutoDetectLongPolling: true,
+        ignoreUndefinedProperties: true,
+      };
+      return databaseId
+        ? initializeFirestore(targetApp, minimalSettings, databaseId)
+        : initializeFirestore(targetApp, minimalSettings);
+    } catch {
+      return databaseId
+        ? getFirestore(targetApp, databaseId)
+        : getFirestore(targetApp);
+    }
+  }
+}
+
 let activeConfig: FirebaseAppletConfig = fallbackFirebaseConfig as FirebaseAppletConfig;
 
 export let app: FirebaseApp =
   getApps().length > 0 ? getApp() : initializeApp(activeConfig);
-export let db: Firestore = activeConfig.firestoreDatabaseId
-  ? getFirestore(app, activeConfig.firestoreDatabaseId)
-  : getFirestore(app);
+export let db: Firestore = createFirestoreDb(app, activeConfig.firestoreDatabaseId);
 export let auth: Auth = getAuth(app);
 export const googleProvider: GoogleAuthProvider = createProvider();
 
@@ -94,9 +125,7 @@ export async function initFirebase(): Promise<FirebaseAppletConfig> {
 
     if (configChanged) {
       app = initializeApp(activeConfig, `dynamic-${activeConfig.projectId}`);
-      db = activeConfig.firestoreDatabaseId
-        ? getFirestore(app, activeConfig.firestoreDatabaseId)
-        : getFirestore(app);
+      db = createFirestoreDb(app, activeConfig.firestoreDatabaseId);
       auth = getAuth(app);
     }
 
