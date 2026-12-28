@@ -41,6 +41,7 @@ export const ChakKeypadModal: React.FC<Props> = ({
   theme = 'light',
 }) => {
   const [expression, setExpression] = useState('0');
+  const expressionRef = useRef('0');
   const lastSyncedKeyRef = useRef<string | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const isDark = theme === 'dark';
@@ -71,7 +72,9 @@ export const ChakKeypadModal: React.FC<Props> = ({
     if (lastSyncedKeyRef.current === syncKey) return;
     lastSyncedKeyRef.current = syncKey;
     const clean = (target.initialValue || '').trim();
-    setExpression(clean && clean !== '0' ? clean : '0');
+    const initial = clean && clean !== '0' ? clean : '0';
+    expressionRef.current = initial;
+    setExpression(initial);
   }, [isOpen, target?.navIdx, target?.initialValue]);
 
   const evaluatedNumber = evaluateChakExpression(expression);
@@ -127,49 +130,51 @@ export const ChakKeypadModal: React.FC<Props> = ({
 
   const appendToken = useCallback(
     (token: string) => {
-      setExpression((prev) => {
-        const operators = ['+', '-', '×', '÷'];
-        let next = prev;
-        if (prev === '0') {
-          if (token === '.') next = '0.';
-          else if (token === '00') next = '0';
-          else if (operators.includes(token)) next = '0' + token;
-          else next = token;
+      const prev = expressionRef.current;
+      const operators = ['+', '-', '×', '÷'];
+      let next = prev;
+      if (prev === '0') {
+        if (token === '.') next = '0.';
+        else if (token === '00') next = '0';
+        else if (operators.includes(token)) next = '0' + token;
+        else next = token;
+      } else {
+        const lastChar = prev.slice(-1);
+        if (operators.includes(token) && operators.includes(lastChar)) {
+          next = prev.slice(0, -1) + token;
         } else {
-          const lastChar = prev.slice(-1);
-          if (operators.includes(token) && operators.includes(lastChar)) {
-            next = prev.slice(0, -1) + token;
-          } else {
-            next = prev + token;
-          }
+          next = prev + token;
         }
-        pushLiveValue(next);
-        return next;
-      });
+      }
+      expressionRef.current = next;
+      setExpression(next);
+      pushLiveValue(next);
     },
     [pushLiveValue]
   );
 
   const handleBackspace = useCallback(() => {
-    setExpression((prev) => {
-      const next = prev.length <= 1 ? '0' : prev.slice(0, -1);
-      pushLiveValue(next);
-      return next;
-    });
+    const prev = expressionRef.current;
+    const next = prev.length <= 1 ? '0' : prev.slice(0, -1);
+    expressionRef.current = next;
+    setExpression(next);
+    pushLiveValue(next);
   }, [pushLiveValue]);
 
   const handleClear = useCallback(() => {
+    expressionRef.current = '0';
     setExpression('0');
     pushLiveValue('0');
   }, [pushLiveValue]);
 
   const handleEquals = useCallback(() => {
-    const val = evaluateChakExpression(expression);
+    const val = evaluateChakExpression(expressionRef.current);
     const out =
       val === 0 ? '0' : Number.isInteger(val) ? String(val) : String(Number(val.toFixed(2)));
+    expressionRef.current = out;
     setExpression(out);
     pushLiveValue(out);
-  }, [expression, pushLiveValue]);
+  }, [pushLiveValue]);
 
   // Physical keyboard support for desktop & external keyboards
   useEffect(() => {

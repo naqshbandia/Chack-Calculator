@@ -123,6 +123,7 @@ export default function App() {
   // Load initial local data
   useEffect(() => {
     const runFullBlockSync = async (phoneVal: string) => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
       await flushPendingCloudSyncs();
       await syncRemoteBlacklist();
       await checkRemoteDeviceBlocked(phoneVal, getDeviceId());
@@ -153,12 +154,16 @@ export default function App() {
     if (savedPhone) setUserPhone(savedPhone);
 
     checkBlockStatus(savedPhone);
-    void runFullBlockSync(savedPhone);
+    const initialSyncTimer = window.setTimeout(() => {
+      if (navigator.onLine) {
+        void runFullBlockSync(savedPhone);
+      }
+    }, 1500);
     const syncTimer = window.setInterval(() => {
       if (navigator.onLine) {
         void runFullBlockSync(localStorage.getItem('userPhone') || '');
       }
-    }, 60000);
+    }, 5 * 60 * 1000);
 
     if (savedStatus === 'unlocked') {
       setStatus('unlocked');
@@ -227,6 +232,7 @@ export default function App() {
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.clearTimeout(initialSyncTimer);
       window.clearInterval(syncTimer);
     };
   }, []);

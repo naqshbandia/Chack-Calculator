@@ -41,7 +41,7 @@ function createProvider(): GoogleAuthProvider {
 
 function createFirestoreDb(targetApp: FirebaseApp, databaseId?: string): Firestore {
   const settings = {
-    experimentalAutoDetectLongPolling: true,
+    experimentalForceLongPolling: true,
     ignoreUndefinedProperties: true,
     localCache: persistentLocalCache({
       tabManager: persistentMultipleTabManager(),
@@ -55,7 +55,7 @@ function createFirestoreDb(targetApp: FirebaseApp, databaseId?: string): Firesto
     // Fallback if Firestore was already initialized (e.g. HMR or restricted IndexedDB context)
     try {
       const minimalSettings = {
-        experimentalAutoDetectLongPolling: true,
+        experimentalForceLongPolling: true,
         ignoreUndefinedProperties: true,
       };
       return databaseId
